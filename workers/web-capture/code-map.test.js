@@ -33,11 +33,17 @@ function capturedText(source, map, kind) {
 }
 
 test('emits Tree-sitter tokens at UTF-16 offsets', () => {
-  const source = 'const greeting: string = "こんにちは"; // 注釈\n';
+  const source = 'const greeting: string = "こんにちは🌸"; // 注釈\n';
   const map = mapSource('typescript', 'ts', source);
   assert.ok(capturedText(source, map, 'keyword').includes('const'));
-  assert.ok(capturedText(source, map, 'string').includes('"こんにちは"'));
+  assert.ok(capturedText(source, map, 'string').includes('"こんにちは🌸"'));
   assert.ok(capturedText(source, map, 'comment').includes('// 注釈'));
+});
+
+test('uses the TSX highlight query for JSX tags', () => {
+  const source = 'const view = <section>こんにちは</section>;\n';
+  const map = mapSource('tsx', 'tsx', source);
+  assert.ok(capturedText(source, map, 'tag').includes('section'));
 });
 
 test('uses the Rust highlight query', () => {

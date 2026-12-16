@@ -3,10 +3,8 @@
 // The Rust renderer owns extension support and passes a grammar name here.
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import Parser from 'tree-sitter';
-import Rust from 'tree-sitter-rust';
-import TypeScript from 'tree-sitter-typescript';
+import { fileURLToPath } from 'node:url';
+import { Language, Parser, Query } from 'web-tree-sitter';
 
 const grammarName = process.argv[2];
 const file = process.argv[3];
@@ -16,13 +14,13 @@ if (!grammarName || !file) {
   process.exit(1);
 }
 
-const languages = {
-  rust: Rust,
-  typescript: TypeScript.typescript,
-  tsx: TypeScript.tsx,
-};
-const language = languages[grammarName];
-if (!language) {
+const grammars = new Map([
+  ['rust', 'tree-sitter-rust/tree-sitter-rust.wasm'],
+  ['typescript', 'tree-sitter-typescript/tree-sitter-typescript.wasm'],
+  ['tsx', 'tree-sitter-typescript/tree-sitter-tsx.wasm'],
+]);
+const grammar = grammars.get(grammarName);
+if (!grammar) {
   console.error(`unsupported grammar: ${grammarName}`);
   process.exit(1);
 }
@@ -37,6 +35,9 @@ if (raw.length > 256 * 1024) {
 const sourceLines = raw.split(/\r?\n/);
 const source = sourceLines.join('\n');
 
+const assets = new URL('./dist/tree-sitter/', import.meta.url);
+await Parser.init();
+const language = await Language.load(fileURLToPath(new URL(grammar, assets)));
 const parser = new Parser();
 parser.setLanguage(language);
 const tree = parser.parse(source);
@@ -113,8 +114,7 @@ const captureKinds = {
 const priorities = { comment: 14, string: 13, keyword: 12, number: 11, constant: 10, function: 9, type: 8, tag: 7, attribute: 6, parameter: 5, property: 4, variable: 3, operator: 2, punctuation: 1 };
 
 function querySource() {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const read = relative => fs.readFileSync(path.join(here, 'node_modules', relative), 'utf8');
+  const read = relative => fs.readFileSync(new URL(relative, assets), 'utf8');
   if (grammarName === 'rust') return read('tree-sitter-rust/queries/highlights.scm');
   const common = `${read('tree-sitter-javascript/queries/highlights.scm')}\n${read('tree-sitter-typescript/queries/highlights.scm')}`;
   return grammarName === 'tsx' ? `${common}\n${read('tree-sitter-javascript/queries/highlights-jsx.scm')}` : common;
@@ -123,13 +123,12 @@ function querySource() {
 function highlightTokens() {
   let query;
   try {
-    query = new Parser.Query(language, querySource());
+    query = new Query(language, querySource());
   } catch (error) {
     console.error(`highlight query disabled: ${error.message}`);
     return { kinds: tokenKinds, spans: [] };
   }
-  // node-tree-sitter exposes startIndex/endIndex in JavaScript string
-  // (UTF-16) offsets, which can be passed directly to React's slice calls.
+  // The WASM JS bindings expose startIndex/endIndex as UTF-16 string offsets.
   const limit = sourceLines.slice(0, maxLines).join('\n').length;
   const captures = query.captures(tree.rootNode)
     .map(capture => ({ node: capture.node, kind: captureKinds[capture.name] }))

@@ -84,7 +84,7 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build and test the worker browser bundle
+      - name: Build and test capture workers
         working-directory: workers/web-capture
         run: |
           npm ci --ignore-scripts --legacy-peer-deps
@@ -106,6 +106,7 @@ jobs:
           cp workers/web-capture/*.js staging/retake/workers/web-capture/
           mkdir -p staging/retake/workers/web-capture/dist
           cp workers/web-capture/dist/mermaid.js staging/retake/workers/web-capture/dist/
+          cp -R workers/web-capture/dist/tree-sitter staging/retake/workers/web-capture/dist/
           cp workers/web-capture/package.json workers/web-capture/package-lock.json staging/retake/workers/web-capture/
           cp README.md README.ja.md staging/retake/
           tar -czf "dist/${package}.tar.gz" -C staging retake
@@ -197,7 +198,7 @@ jobs:
         working-directory: ui
         run: |
           npm run build
-          npm --prefix ../workers/web-capture run build:mermaid
+          npm --prefix ../workers/web-capture run build
           npm run desktop:stage-runtime
           npx tauri build \
             --no-bundle \
@@ -312,9 +313,9 @@ jobs:
         run: |
           set -euo pipefail
           app="ui/src-tauri/target/$TARGET/release/bundle/macos/Retake.app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/retake-desktop"
-          lipo -verify_arch arm64 "$app/Contents/Resources/runtime/node"
-          lipo -verify_arch arm64 "$app/Contents/Resources/chromium/chrome-headless-shell"
+          lipo "$app/Contents/MacOS/retake-desktop" -verify_arch arm64
+          lipo "$app/Contents/Resources/runtime/node" -verify_arch arm64
+          lipo "$app/Contents/Resources/chromium/chrome-headless-shell" -verify_arch arm64
           node scripts/package-claude-plugin.mjs \
             --app "$app" --output dist --version "$RELEASE_VERSION"
 

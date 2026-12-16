@@ -90,6 +90,9 @@ for (const file of workerFiles) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(sourceFile, destination);
 }
+fs.cpSync(path.join(workerDirectory, 'dist/tree-sitter'), path.join(destinations.worker, 'dist/tree-sitter'), {
+  recursive: true,
+});
 const sourceModules = path.join(workerDirectory, 'node_modules');
 if (!fs.existsSync(sourceModules)) throw new Error(`Worker dependencies are missing: ${sourceModules}`);
 const lockedPackages = JSON.parse(fs.readFileSync(path.join(workerDirectory, 'package-lock.json'), 'utf8')).packages;

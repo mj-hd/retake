@@ -72,7 +72,7 @@ export RETAKE_ROOT="$(pwd -P)"
 
 cargo build --locked --release -p retake-server
 (cd ui && npm ci && npm run build)
-(cd workers/web-capture && npm ci --ignore-scripts --legacy-peer-deps && npm run build:mermaid && npx playwright install chromium)
+(cd workers/web-capture && npm ci --ignore-scripts --legacy-peer-deps && npm run build && npx playwright install chromium)
 ```
 
 </details>

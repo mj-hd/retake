@@ -11,14 +11,14 @@
     "markdown-it": "15.0.3",
     "pdfjs-dist": "^4.10.38",
     "playwright": "^1.63.0",
-    "tree-sitter": "^0.22.4",
-    "tree-sitter-javascript": "^0.23.1",
-    "tree-sitter-rust": "^0.23.2",
-    "tree-sitter-typescript": "^0.23.2"
+    "web-tree-sitter": "0.27.3"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "mermaid": "12.4.1"
+    "mermaid": "12.4.1",
+    "tree-sitter-javascript": "0.23.1",
+    "tree-sitter-rust": "0.23.2",
+    "tree-sitter-typescript": "0.23.2"
   },
   "overrides": {
     "mermaid": {
@@ -26,7 +26,8 @@
     }
   },
   "scripts": {
+    "build": "npm run build:mermaid && node stage-code-grammars.mjs",
     "build:mermaid": "node build-mermaid.mjs",
-    "test": "npm run build:mermaid && node --test *.test.js"
+    "test": "npm run build && node --test *.test.js"
   }
 }
