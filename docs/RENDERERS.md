@@ -9,7 +9,7 @@ This document describes the target formats accepted by `open_review`, their capt
 | Type | Input | Review representation |
 | --- | --- | --- |
 | `web` | HTTP(S) URL | Fixed viewport PNG plus a capture-time DOM map |
-| `html` | Local HTML file | Fixed viewport PNG plus a capture-time DOM map |
+| `html` | Local HTML file | Scrollable full-document PNG plus a capture-time DOM map |
 | `markdown` | Local Markdown file | Rendered, scrollable full-document PNG with source-line mapping |
 | `image` | Local PNG, JPEG, or WebP | Original-resolution image |
 | `text` | Local UTF-8 text, including `.diff` and `.patch` | Rendered text with byte-offset mapping |
@@ -33,6 +33,10 @@ Web and local HTML targets are currently immutable image snapshots in the review
 ```
 
 The renderer uses Playwright Chromium at the requested viewport (1280×800 by default), stores a 2× PNG, and records visible DOM element bounds in CSS pixels. A comment can therefore resolve to nearby tags, text, and XPath-like references without contacting the page again at submission time.
+
+- `web` accepts HTTP/HTTPS URLs only. Localhost and private IP addresses are not restricted.
+- For local HTML, use `html` with a file `path`. Chromium renders the HTML, including relative CSS, images, and JavaScript. Spaces, Unicode, `#`, and `?` in filenames are supported.
+- HTML is reviewed as a scrollable full-document PNG (up to 12,000 CSS pixels per side), not as raw HTML source. The review remains a frozen snapshot rather than a live interactive page.
 
 ## Markdown
 

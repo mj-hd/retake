@@ -1,4 +1,4 @@
-use chrono::Utc;
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use rand::Rng;
 use retake_core::{Annotation, Generation, ReviewResult, StoredSnapshot};
@@ -120,7 +120,7 @@ impl ReviewStore {
             assets.insert(snapshot.id.clone(), bytes);
             stored.push(snapshot);
         }
-        let created_at = Utc::now().to_rfc3339();
+        let created_at = Timestamp::now().to_string();
         let (notify, _) = watch::channel(0);
         let review = ReviewRecord {
             _title: title,
@@ -203,7 +203,7 @@ impl ReviewStore {
                 number: revision,
                 annotations,
             });
-            review.updating_at = Some(Utc::now().to_rfc3339());
+            review.updating_at = Some(Timestamp::now().to_string());
             Self::notify(review);
             result
         };
@@ -286,7 +286,7 @@ impl ReviewStore {
             return Err(StoreError::InvalidState);
         }
         if review.updating_at.is_none() {
-            review.updating_at = Some(Utc::now().to_rfc3339());
+            review.updating_at = Some(Timestamp::now().to_string());
         }
         Ok(())
     }
@@ -339,7 +339,7 @@ impl ReviewStore {
             text: text.into(),
             reply: None,
             handed_off_at: None,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: Timestamp::now().to_string(),
         });
         Ok(id)
     }
@@ -404,7 +404,7 @@ impl ReviewStore {
             if message.reply.is_some() || message.handed_off_at.is_some() {
                 return Err(StoreError::InvalidState);
             }
-            message.handed_off_at = Some(Utc::now().to_rfc3339());
+            message.handed_off_at = Some(Timestamp::now().to_string());
             Self::notify(review);
         }
         Ok(())
@@ -480,7 +480,7 @@ impl ReviewStore {
         }
         review.revisions.push(RevisionRecord {
             number,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: Timestamp::now().to_string(),
             snapshots: stored,
         });
         review.state = ReviewState::Pending;

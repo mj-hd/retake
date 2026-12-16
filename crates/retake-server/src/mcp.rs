@@ -404,6 +404,10 @@ fn parse_targets(args: &Value) -> Result<Vec<Target>, String> {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
         let url = t.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
+        if kind == TargetKind::Web {
+            let value = url.as_deref().ok_or("web requires an HTTP(S) URL in url")?;
+            retake_renderers::web_renderer::validate_web_url(value)?;
+        }
         let label = t
             .get("label")
             .and_then(|v| v.as_str())
@@ -537,6 +541,45 @@ mod tests {
             .unwrap();
             assert_eq!(targets[0].kind, TargetKind::MacosWindow);
         }
+    }
+
+    #[test]
+    fn web_requires_http_or_https_but_local_html_still_uses_path() {
+        for url in [
+            "https://example.com",
+            "http://localhost:3000",
+            "http://192.168.1.1",
+        ] {
+            let targets = parse_targets(&serde_json::json!({
+                "targets": [{ "type": "web", "url": url }]
+            }))
+            .unwrap();
+            assert_eq!(targets[0].kind, TargetKind::Web);
+        }
+        for url in [
+            "file:///Users/example/page.html",
+            "data:text/html,hello",
+            "javascript:alert(1)",
+        ] {
+            let error = parse_targets(&serde_json::json!({
+                "targets": [{ "type": "web", "url": url }]
+            }))
+            .unwrap_err();
+            assert!(error.contains("HTTP(S)"));
+        }
+        assert!(parse_targets(&serde_json::json!({
+            "targets": [{ "type": "web" }]
+        }))
+        .is_err());
+        let targets = parse_targets(&serde_json::json!({
+            "targets": [{ "type": "html", "path": "/Users/example/日本語 #1?.html" }]
+        }))
+        .unwrap();
+        assert_eq!(targets[0].kind, TargetKind::Html);
+        assert_eq!(
+            targets[0].path.as_deref(),
+            Some("/Users/example/日本語 #1?.html")
+        );
     }
 
     #[test]

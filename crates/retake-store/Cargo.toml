@@ -10,7 +10,7 @@ retake-core = { path = "../retake-core" }
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 tokio.workspace = true
 parking_lot.workspace = true
 sha2.workspace = true

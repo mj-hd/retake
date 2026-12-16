@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use crate::font_raster::{Font, ScaleContext};
 use image::{imageops, ImageFormat, Rgba, RgbaImage};
 use retake_core::{
     RenderError, Renderer, ResolvedReference, Selection, SnapshotDraft, StoredSnapshot, Target,
@@ -338,21 +338,16 @@ fn timecode(ms: u64) -> String {
 }
 
 fn draw_label(img: &mut RgbaImage, font: Option<&[u8]>, x: u32, y: u32, text: &str) {
-    let Some(font) = font.and_then(|b| FontRef::try_from_slice(b).ok()) else {
+    let Some(font) = font.and_then(Font::from_bytes) else {
         return;
     };
-    let scale = PxScale::from(17.0 * SCALE as f32);
-    let scaled = font.as_scaled(scale);
+    let mut context = ScaleContext::new();
+    let mut scaled = font.scaled(&mut context, 17.0 * SCALE as f32);
     let mut pen = (x + 4) * SCALE;
     let baseline = (y + 22) * SCALE;
     for ch in text.chars() {
-        let id = font.glyph_id(ch);
-        let glyph = id.with_scale_and_position(scale, ab_glyph::point(pen as f32, baseline as f32));
-        if let Some(outline) = scaled.outline_glyph(glyph) {
-            let bounds = outline.px_bounds();
-            outline.draw(|dx, dy, alpha| {
-                let ix = bounds.min.x as i32 + dx as i32;
-                let iy = bounds.min.y as i32 + dy as i32;
+        if let Some(mask) = scaled.rasterize(ch) {
+            mask.draw_at(pen as f32, baseline as f32, |ix, iy, alpha| {
                 if ix >= 0 && iy >= 0 && (ix as u32) < img.width() && (iy as u32) < img.height() {
                     let p = img.get_pixel_mut(ix as u32, iy as u32);
                     for c in 0..3 {
@@ -361,7 +356,7 @@ fn draw_label(img: &mut RgbaImage, font: Option<&[u8]>, x: u32, y: u32, text: &s
                 }
             });
         }
-        pen += (scaled.h_advance(id).ceil() as u32).max(1);
+        pen += (scaled.advance(ch).ceil() as u32).max(1);
     }
 }
 

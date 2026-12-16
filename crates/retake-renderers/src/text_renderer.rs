@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use crate::font_raster::{Font, ScaleContext};
 use image::{ImageFormat, Rgb, RgbImage};
 use retake_core::{
     RenderError, Renderer, ResolvedReference, Selection, SnapshotDraft, StoredSnapshot, Target,
@@ -56,9 +56,9 @@ impl Renderer for TextRenderer {
         let mut img_w = 0u32;
 
         if !font_data.is_empty() {
-            if let Ok(font) = FontRef::try_from_slice(&font_data) {
-                let scale = PxScale::from(14.0);
-                let scaled = font.as_scaled(scale);
+            if let Some(font) = Font::from_bytes(&font_data) {
+                let mut context = ScaleContext::new();
+                let mut scaled = font.scaled(&mut context, 14.0);
 
                 let max_width = MAX_CHARS_PER_LINE as f32 * CHAR_W; // keep similar visual width
 
@@ -88,13 +88,9 @@ impl Renderer for TextRenderer {
                             continue;
                         }
 
-                        let glyph_id = font.glyph_id(ch);
-                        let advance = scaled.h_advance(glyph_id);
-                        let glyph = glyph_id.with_scale(scale);
-
-                        let (w, h) = if let Some(outlined) = scaled.outline_glyph(glyph) {
-                            let b = outlined.px_bounds();
-                            (b.width().max(advance), b.height().max(CHAR_H))
+                        let advance = scaled.advance(ch);
+                        let (w, h) = if let Some((width, height)) = scaled.bounds(ch) {
+                            (width.max(advance), height.max(CHAR_H))
                         } else {
                             (advance, CHAR_H)
                         };
@@ -125,41 +121,36 @@ impl Renderer for TextRenderer {
                 }
 
                 // redraw with actual glyphs using the positions we just computed
-                let raster_scale = PxScale::from(14.0 * RASTER_SCALE as f32);
-                let raster_font = font.as_scaled(raster_scale);
+                let mut raster_font = font.scaled(&mut context, 14.0 * RASTER_SCALE as f32);
                 let mut pos_idx = 0;
-                let mut _y = PADDING as f32;
                 for line in content.lines() {
-                    let mut _x = PADDING as f32;
                     for ch in line.chars() {
                         if ch == '\t' {
-                            _x += CHAR_W * 4.0;
                             pos_idx += 1;
                             continue;
                         }
-                        if pos_idx < char_positions.len() {
-                            let (_s, _e, px, py, _pw, _ph) = char_positions[pos_idx];
-                            let glyph_id = font.glyph_id(ch);
-                            let glyph = glyph_id.with_scale(raster_scale);
-                            if let Some(outlined) = raster_font.outline_glyph(glyph) {
-                                let bounds = outlined.px_bounds();
-                                let gx = px * RASTER_SCALE as f32 + bounds.min.x;
-                                let gy = py * RASTER_SCALE as f32 + bounds.min.y;
-                                outlined.draw(|dx, dy, c| {
-                                    let pxx = (gx + dx as f32) as u32;
-                                    let pyy = (gy + dy as f32) as u32;
-                                    if pxx < img.width() && pyy < img.height() {
-                                        let old = img.get_pixel(pxx, pyy).0[0] as f32;
-                                        let newv = (old * (1.0 - c) + 20.0 * c) as u8;
-                                        img.put_pixel(pxx, pyy, Rgb([newv, newv, newv]));
-                                    }
-                                });
+                        if let Some(&(_, _, x, y, _, _)) = char_positions.get(pos_idx) {
+                            if let Some(mask) = raster_font.rasterize(ch) {
+                                mask.draw_at(
+                                    x * RASTER_SCALE as f32,
+                                    y * RASTER_SCALE as f32,
+                                    |px, py, alpha| {
+                                        if px >= 0
+                                            && py >= 0
+                                            && (px as u32) < img.width()
+                                            && (py as u32) < img.height()
+                                        {
+                                            let (px, py) = (px as u32, py as u32);
+                                            let old = img.get_pixel(px, py).0[0] as f32;
+                                            let value = (old * (1.0 - alpha) + 20.0 * alpha) as u8;
+                                            img.put_pixel(px, py, Rgb([value; 3]));
+                                        }
+                                    },
+                                );
                             }
-                            _x += scaled.h_advance(glyph_id);
                         }
                         pos_idx += 1;
                     }
-                    _y += LINE_H;
                 }
 
                 let mut out = Vec::new();

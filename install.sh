@@ -30,9 +30,8 @@ command -v npm >/dev/null 2>&1 || {
   echo "retake: npm is required" >&2
   exit 1
 }
-node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
-if [ "$node_major" -lt 20 ]; then
-  echo "retake: Node.js 20 or later is required (found $(node --version))" >&2
+if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 12) ? 0 : 1)'; then
+  echo "retake: Node.js 22.12 or later is required (found $(node --version))" >&2
   exit 1
 fi
 

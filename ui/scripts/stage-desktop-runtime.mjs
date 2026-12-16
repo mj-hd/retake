@@ -64,15 +64,17 @@ fs.cpSync(skillSource, destinations.skill, { recursive: true, dereference: true 
 // Copy only the capture entry points and their installed production dependency
 // tree; omit npm's command shims and any nested browser caches. Dereferencing
 // package symlinks ensures every bundled resource stays inside the app bundle.
-const workerFiles = ['index.js', 'review-window.js', 'pdf-map.js', 'code-map.js', 'package.json'];
+const workerFiles = ['index.js', 'review-window.js', 'pdf-map.js', 'code-map.js', 'package.json', 'dist/mermaid.js'];
 for (const file of workerFiles) {
   const sourceFile = path.join(workerDirectory, file);
   if (!fs.existsSync(sourceFile)) throw new Error(`Required worker asset is missing: ${sourceFile}`);
-  fs.mkdirSync(destinations.worker, { recursive: true });
-  fs.copyFileSync(sourceFile, path.join(destinations.worker, file));
+  const destination = path.join(destinations.worker, file);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.copyFileSync(sourceFile, destination);
 }
 const sourceModules = path.join(workerDirectory, 'node_modules');
 if (!fs.existsSync(sourceModules)) throw new Error(`Worker dependencies are missing: ${sourceModules}`);
+const lockedPackages = JSON.parse(fs.readFileSync(path.join(workerDirectory, 'package-lock.json'), 'utf8')).packages;
 const nativePrebuild = `darwin-${process.arch === 'arm64' ? 'arm64' : 'x64'}`;
 fs.cpSync(sourceModules, path.join(destinations.worker, 'node_modules'), {
   recursive: true,
@@ -81,6 +83,7 @@ fs.cpSync(sourceModules, path.join(destinations.worker, 'node_modules'), {
     const relative = path.relative(sourceModules, entry);
     const segments = relative.split(path.sep);
     if (segments.includes('.bin') || segments.includes('.local-browsers')) return false;
+    if (lockedPackages[`node_modules/${relative}`]?.dev) return false;
     const prebuilds = segments.indexOf('prebuilds');
     return prebuilds < 0 || segments.length === prebuilds + 1 || segments[prebuilds + 1] === nativePrebuild;
   },

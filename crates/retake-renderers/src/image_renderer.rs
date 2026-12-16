@@ -138,3 +138,32 @@ impl Renderer for ImageRenderer {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn captures_all_documented_image_formats() {
+        let directory = tempfile::tempdir().unwrap();
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let path = directory
+                .path()
+                .join(format!("example.{}", format.extensions_str()[0]));
+            image::DynamicImage::new_rgb8(4, 4)
+                .save_with_format(&path, format)
+                .unwrap();
+            let target = Target {
+                kind: TargetKind::Image,
+                path: Some(path.to_string_lossy().into_owned()),
+                url: None,
+                label: None,
+                viewport: None,
+                metadata: None,
+            };
+            let result = ImageRenderer::new().capture(&target).await.unwrap();
+            assert_eq!((result.width, result.height), (4, 4));
+            assert_eq!(result.mime_type, "image/png");
+        }
+    }
+}

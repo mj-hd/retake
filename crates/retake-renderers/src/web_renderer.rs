@@ -22,6 +22,17 @@ impl WebRenderer {
     }
 }
 
+/// Validate only the web entry point's scheme, not its host or IP address.
+/// Local HTML is a separate target and must remain renderable via file URLs.
+pub fn validate_web_url(value: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(value)
+        .map_err(|_| "web requires an HTTP(S) URL; use html with path for local HTML".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("web requires an HTTP(S) URL; use html with path for local HTML".to_owned());
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl Renderer for WebRenderer {
     fn id(&self) -> &'static str {
@@ -48,6 +59,9 @@ impl Renderer for WebRenderer {
                 .clone()
                 .ok_or_else(|| RenderError::Capture("no path".into()))?
         };
+        if is_web {
+            validate_web_url(&url_or_path).map_err(RenderError::Capture)?;
+        }
         let viewport = target.viewport.clone().unwrap_or(retake_core::Viewport {
             width: 1280,
             height: 800,
@@ -58,7 +72,9 @@ impl Renderer for WebRenderer {
         let req = serde_json::json!({
             "version": 1,
             "kind": if is_web { "web" } else if is_markdown { "markdown" } else { "html" },
-            "url": if is_web { url_or_path.clone() } else { format!("file://{}", url_or_path) },
+            // The worker converts local paths with pathToFileURL, so spaces,
+            // Unicode, '#' and '?' in HTML filenames are not URL syntax.
+            "url": if is_web { Some(url_or_path.clone()) } else { None },
             "path": if !is_web { Some(url_or_path.clone()) } else { None },
             "viewport": { "width": viewport.width, "height": viewport.height },
             "output_dir": out_dir.to_string_lossy().to_string(),
@@ -260,5 +276,62 @@ impl Renderer for WebRenderer {
             description: desc,
             anchor: serde_json::json!({ "kind": "web_dom", "selection": selection, "candidates": candidates.iter().take(3).collect::<Vec<_>>() }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_web_url, WebRenderer};
+    use retake_core::{Renderer, Target, TargetKind};
+
+    #[test]
+    fn accepts_http_and_https_without_ip_restrictions() {
+        for url in [
+            "https://example.com/page",
+            "HTTP://example.com/",
+            "http://localhost:3000/",
+            "http://127.0.0.1/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/",
+            "http://[::1]/",
+        ] {
+            assert!(validate_web_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_http_web_urls() {
+        for url in [
+            "file:///Users/example/page.html",
+            "data:text/html,<h1>hello</h1>",
+            "javascript:alert(1)",
+            "about:blank",
+            "ftp://example.com/file",
+            "/Users/example/page.html",
+            "//example.com/page",
+            "https://",
+            "",
+        ] {
+            assert!(
+                validate_web_url(url).unwrap_err().contains("use html"),
+                "{url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_web_url_before_spawning_a_worker() {
+        let target = Target {
+            kind: TargetKind::Web,
+            path: None,
+            url: Some("file:///Users/example/page.html".into()),
+            label: None,
+            viewport: None,
+            metadata: None,
+        };
+        let result = WebRenderer::new("/nonexistent-worker.js")
+            .capture(&target)
+            .await;
+        assert!(result.err().unwrap().to_string().contains("use html"));
     }
 }

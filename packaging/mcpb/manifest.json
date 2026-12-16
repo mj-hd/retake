@@ -1,0 +1,30 @@
+{
+  "manifest_version": "0.3",
+  "name": "retake",
+  "display_name": "Retake (macOS Apple Silicon)",
+  "version": "0.1.2",
+  "description": "Visual review workspace for macOS on Apple Silicon, with a bundled Retake runtime",
+  "author": {
+    "name": "mj-hd",
+    "url": "https://github.com/mj-hd"
+  },
+  "homepage": "https://github.com/mj-hd/retake",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mj-hd/retake"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/Retake.app/Contents/MacOS/retake-desktop",
+    "mcp_config": {
+      "command": "/bin/sh",
+      "args": ["${__dirname}/server/start.sh"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin"]
+  },
+  "tools_generated": true,
+  "keywords": ["review", "annotation", "visual", "macos", "arm64"]
+}

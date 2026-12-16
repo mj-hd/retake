@@ -1,6 +1,6 @@
 {
   "name": "retake",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Browser-based visual review workflow for AI coding agents",
   "author": {
     "name": "mj-hd",
@@ -10,5 +10,6 @@
   "repository": "https://github.com/mj-hd/retake",
   "license": "MIT",
   "skills": ["./.agents/skills/retake"],
+  "mcpServers": "./servers/retake.mcpb",
   "keywords": ["review", "annotation", "visual", "mcp", "agent-skill"]
 }

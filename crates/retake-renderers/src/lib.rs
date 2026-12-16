@@ -1,5 +1,6 @@
 pub mod adb_renderer;
 pub mod code_renderer;
+mod font_raster;
 pub mod image_renderer;
 pub mod macos_window_renderer;
 pub mod pdf_renderer;

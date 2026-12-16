@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "tauri": "tauri",
     "desktop:stage-runtime": "node scripts/stage-desktop-runtime.mjs",
-    "desktop:build": "npm run build && npm run desktop:stage-runtime && tauri build --bundles app --features custom-protocol",
+    "desktop:build": "npm run build && npm --prefix ../workers/web-capture run build:mermaid && npm run desktop:stage-runtime && tauri build --bundles app --features custom-protocol",
     "format": "prettier --write \"src/**/*.{ts,tsx,css,mjs}\" index.html vite.config.ts",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css,mjs}\" index.html vite.config.ts",
     "preview": "vite preview"
@@ -28,6 +28,6 @@
     "@vitejs/plugin-react": "^4.3.1",
     "prettier": "^3.9.9",
     "typescript": "^5.5.3",
-    "vite": "^5.4.1"
+    "vite": "^6.4.6"
   }
 }

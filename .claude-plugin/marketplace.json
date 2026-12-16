@@ -8,7 +8,10 @@
   "plugins": [
     {
       "name": "retake",
-      "source": "./",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/mj-hd/retake/releases/download/v0.1.2/retake-claude-plugin-macos-aarch64.zip"
+      },
       "displayName": "retake",
       "description": "Review and revise designs, documents, code, images, PDFs, video, web pages, and Pencil exports in a browser",
       "category": "development",

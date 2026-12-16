@@ -26,35 +26,25 @@ jobs:
     name: Validate release version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
 
       - name: Match tag and package versions
-        env:
-          TAG: ${{ env.RELEASE_VERSION }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-          import tomllib
+        run: node scripts/check-release-version.mjs "$RELEASE_VERSION"
 
-          root = pathlib.Path.cwd()
-          versions = {
-              "workspace Cargo.toml": tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"],
-              "Tauri config": json.loads((root / "ui/src-tauri/tauri.conf.json").read_text())["version"],
-              "desktop Cargo.toml": tomllib.loads((root / "ui/src-tauri/Cargo.toml").read_text())["package"]["version"],
-              "UI package.json": json.loads((root / "ui/package.json").read_text())["version"],
-          }
-          expected = os.environ["TAG"].removeprefix("v")
-          mismatches = {name: version for name, version in versions.items() if version != expected}
-          if mismatches:
-              raise SystemExit(f"tag version {expected} does not match: {mismatches}")
-          print(f"Release versions match: {expected}")
-          PY
+      - name: Test Claude plugin packaging with fixtures
+        run: node --test scripts/*.test.mjs
 
   build:
     name: Build ${{ matrix.asset }}
     needs: validate-version
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -73,23 +63,32 @@ jobs:
             asset: macos-aarch64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (stable toolchain)
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            workers/web-capture/package-lock.json
 
       - name: Build UI
         working-directory: ui
         run: |
           npm ci
           npm run build
+
+      - name: Build and test the worker browser bundle
+        working-directory: workers/web-capture
+        run: |
+          npm ci --ignore-scripts --legacy-peer-deps
+          npm test
 
       - name: Build server
         run: cargo build --locked --release --target "${{ matrix.target }}" -p retake-server
@@ -105,6 +104,8 @@ jobs:
           cp "target/${TARGET}/release/retake" staging/retake/bin/retake
           cp -R ui/dist staging/retake/ui/dist
           cp workers/web-capture/*.js staging/retake/workers/web-capture/
+          mkdir -p staging/retake/workers/web-capture/dist
+          cp workers/web-capture/dist/mermaid.js staging/retake/workers/web-capture/dist/
           cp workers/web-capture/package.json workers/web-capture/package-lock.json staging/retake/workers/web-capture/
           cp README.md README.ja.md staging/retake/
           tar -czf "dist/${package}.tar.gz" -C staging retake
@@ -114,7 +115,12 @@ jobs:
             (cd dist && shasum -a 256 "${package}.tar.gz" > "${package}.tar.gz.sha256")
           fi
 
-      - uses: actions/upload-artifact@v4
+      - name: Generate CLI build attestation
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: ${{ github.workspace }}/dist/retake-${{ matrix.asset }}.tar.gz
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: retake-${{ matrix.asset }}
           path: dist/*
@@ -123,6 +129,10 @@ jobs:
   build-desktop:
     name: Build signed desktop ${{ matrix.asset }}
     needs: validate-version
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     runs-on: ${{ matrix.runner }}
     environment: release
     timeout-minutes: 120
@@ -137,9 +147,9 @@ jobs:
             target: aarch64-apple-darwin
             asset: macos-aarch64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: npm
@@ -147,11 +157,12 @@ jobs:
             ui/package-lock.json
             workers/web-capture/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (stable toolchain)
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             . -> target
@@ -178,7 +189,7 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: |
           npm ci --prefix ui
-          npm ci --legacy-peer-deps --prefix workers/web-capture
+          npm ci --ignore-scripts --legacy-peer-deps --prefix workers/web-capture
           cd workers/web-capture
           npx playwright install chromium-headless-shell
 
@@ -186,6 +197,7 @@ jobs:
         working-directory: ui
         run: |
           npm run build
+          npm --prefix ../workers/web-capture run build:mermaid
           npm run desktop:stage-runtime
           npx tauri build \
             --no-bundle \
@@ -293,6 +305,37 @@ jobs:
           cp "${source[0]}" "$output"
           (cd dist && shasum -a 256 "$(basename "$output")" > "$(basename "$output").sha256")
 
+      - name: Package Apple Silicon MCPB and Claude plugin
+        if: matrix.target == 'aarch64-apple-darwin'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          app="ui/src-tauri/target/$TARGET/release/bundle/macos/Retake.app"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/retake-desktop"
+          lipo -verify_arch arm64 "$app/Contents/Resources/runtime/node"
+          lipo -verify_arch arm64 "$app/Contents/Resources/chromium/chrome-headless-shell"
+          node scripts/package-claude-plugin.mjs \
+            --app "$app" --output dist --version "$RELEASE_VERSION"
+
+      - name: Verify app after plugin and MCPB extraction
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          extracted="$(mktemp -d "$RUNNER_TEMP/retake-plugin-XXXXXX")"
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -x -k dist/retake-claude-plugin-macos-aarch64.zip "$extracted/plugin"
+          cmp dist/retake-macos-aarch64.mcpb "$extracted/plugin/servers/retake.mcpb"
+          ditto -x -k "$extracted/plugin/servers/retake.mcpb" "$extracted/bundle"
+          app="$extracted/bundle/server/Retake.app"
+          test -x "$app/Contents/MacOS/retake-desktop"
+          test -x "$app/Contents/Resources/runtime/node"
+          test -x "$app/Contents/Resources/chromium/chrome-headless-shell"
+          /bin/sh -n "$extracted/bundle/server/start.sh"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
+
       - name: Delete temporary signing credentials
         if: always()
         run: |
@@ -301,7 +344,21 @@ jobs:
             security delete-keychain "$SIGNING_KEYCHAIN_PATH" || true
           fi
 
-      - uses: actions/upload-artifact@v4
+      - name: Generate desktop build attestation
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: ${{ github.workspace }}/dist/Retake_*_${{ matrix.asset }}.dmg
+
+      - name: Generate Claude plugin build attestations
+        if: matrix.target == 'aarch64-apple-darwin'
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: |
+            ${{ github.workspace }}/dist/retake-macos-aarch64.mcpb
+            ${{ github.workspace }}/dist/retake-claude-plugin-macos-aarch64.zip
+            ${{ github.workspace }}/dist/retake-claude-marketplace.json
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: retake-desktop-${{ matrix.asset }}
           path: dist/*
@@ -315,7 +372,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: retake-*
           path: dist

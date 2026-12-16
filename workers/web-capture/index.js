@@ -6,7 +6,47 @@ import { readFileSync } from 'fs';
 import { fileURLToPath, pathToFileURL } from 'url';
 import MarkdownIt from 'markdown-it';
 
-const mermaidScript = fileURLToPath(new URL('./node_modules/mermaid/dist/mermaid.min.js', import.meta.url));
+export const mermaidScript = fileURLToPath(new URL('./dist/mermaid.js', import.meta.url));
+
+export function validateWebUrl(value) {
+  let parsed;
+  try {
+    if (typeof value !== 'string') throw new Error('missing URL');
+    parsed = new URL(value);
+  } catch {
+    throw new Error('web requires an HTTP(S) URL; use html with path for local HTML');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    throw new Error('web requires an HTTP(S) URL; use html with path for local HTML');
+  }
+  return parsed.href;
+}
+
+export function captureUrl(req) {
+  if (req.kind === 'web') return validateWebUrl(req.url);
+  if (req.kind === 'markdown') return null;
+  if (req.kind === 'html') {
+    if (typeof req.path !== 'string' || !req.path) throw new Error('html requires a local file path in path');
+    return pathToFileURL(path.resolve(req.path)).href;
+  }
+  throw new Error(`Unsupported capture kind: ${req.kind}`);
+}
+
+export async function guardWebNavigation(page) {
+  // Check main-frame redirects before their requests proceed. Do not restrict
+  // hosts/IPs or break data/blob resources and embedded frames used by pages.
+  await page.route('**/*', async route => {
+    const request = route.request();
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      try {
+        validateWebUrl(request.url());
+      } catch {
+        return route.abort('blockedbyclient');
+      }
+    }
+    return route.continue();
+  });
+}
 
 function escapeHtml(value) {
   return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
@@ -47,11 +87,13 @@ async function main() {
     process.exit(1);
   }
   const req = JSON.parse(readFileSync(reqPath, 'utf8'));
-  const { version, kind, url, viewport, output_dir } = req;
+  const { version, kind, viewport, output_dir } = req;
   if (version !== 1) {
     console.error('bad version');
     process.exit(1);
   }
+  // Reject invalid web input before creating a browser or output files.
+  const targetUrl = captureUrl(req);
   const outDir = output_dir;
   await fs.mkdir(outDir, { recursive: true });
 
@@ -81,12 +123,13 @@ async function main() {
         });
       }
     } else if (kind === 'html') {
-      const fileUrl = url.startsWith('file://') ? url : `file://${path.resolve(req.path || url)}`;
-      await page.goto(fileUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } else {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await guardWebNavigation(page);
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
     }
     await page.waitForTimeout(300); // allow some render
+    if (kind === 'web') validateWebUrl(page.url());
 
     // collect visible nodes with rect, xpath-ish, text
     const nodes = await page.evaluate(() => {
@@ -142,9 +185,11 @@ async function main() {
     }
     await page.screenshot({ path: png_path, fullPage });
 
+    const finalUrl = page.url();
+    if (kind === 'web') validateWebUrl(finalUrl);
     const resp = {
       version: 1,
-      final_url: page.url(),
+      final_url: finalUrl,
       title: await page.title(),
       png_path,
       width: documentSize.width,

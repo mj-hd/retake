@@ -1,4 +1,4 @@
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use crate::font_raster::{Font, ScaleContext};
 use image::{ImageFormat, Rgb, RgbImage};
 use retake_core::{
     RenderError, Renderer, ResolvedReference, RuntimePaths, Selection, SnapshotDraft,
@@ -1094,20 +1094,16 @@ fn draw_text(
     color: [u8; 3],
 ) {
     let Some(data) = font else { return };
-    let Ok(font) = FontRef::try_from_slice(data) else {
+    let Some(font) = Font::from_bytes(data) else {
         return;
     };
-    let scale = PxScale::from(size * SCALE as f32);
-    let scaled = font.as_scaled(scale);
+    let mut context = ScaleContext::new();
+    let mut scaled = font.scaled(&mut context, size * SCALE as f32);
     let mut cursor = (x * SCALE as f64) as f32;
     let base_y = (y * SCALE as f64) as f32;
     for ch in text.chars().take(80) {
-        let glyph = font.glyph_id(ch).with_scale(scale);
-        if let Some(outlined) = scaled.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|dx, dy, c| {
-                let px = (cursor + bounds.min.x + dx as f32) as i32;
-                let py = (base_y + bounds.min.y + dy as f32) as i32;
+        if let Some(mask) = scaled.rasterize(ch) {
+            mask.draw_at(cursor, base_y, |px, py, c| {
                 if px >= 0
                     && py >= 0
                     && (px as u32) < img.width()
@@ -1118,7 +1114,7 @@ fn draw_text(
                 }
             });
         }
-        cursor += scaled.h_advance(font.glyph_id(ch));
+        cursor += scaled.advance(ch);
     }
 }
 
