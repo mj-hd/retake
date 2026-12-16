@@ -143,7 +143,7 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
             "initialize" => json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "retake", "version": "0.1.0" }
+                "serverInfo": { "name": "retake", "version": env!("CARGO_PKG_VERSION") }
             }),
             "tools/list" => json!({
                 "tools": [

@@ -1,10 +1,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 if (process.platform !== 'darwin') {
   throw new Error('Desktop runtime staging currently supports macOS only');
+}
+
+// The app ships the Node executable and its license, not its package manager's libraries.
+const nodeSource = fs.realpathSync(process.execPath);
+const libraries = execFileSync('/usr/bin/otool', ['-L', nodeSource], { encoding: 'utf8' })
+  .split('\n')
+  .filter((line) => /^\s+\S/.test(line))
+  .map((line) => line.trim().split(' (compatibility version ')[0]);
+const externalLibrary = libraries.find((file) =>
+  !file.startsWith('/usr/lib/') && !file.startsWith('/System/Library/'));
+if (externalLibrary) {
+  throw new Error(`Use the official macOS Node.js binary to build Retake.app. Current Node requires ${externalLibrary}`);
+}
+const nodeLicense = path.resolve(path.dirname(nodeSource), '../LICENSE');
+const nodeLicenseInfo = fs.statSync(nodeLicense, { throwIfNoEntry: false });
+if (!nodeLicenseInfo?.isFile() || nodeLicenseInfo.size === 0) {
+  throw new Error(`Missing Node.js LICENSE at ${nodeLicense}. Use the complete official macOS Node.js distribution`);
 }
 
 const uiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -93,10 +111,10 @@ fs.cpSync(sourceModules, path.join(destinations.worker, 'node_modules'), {
 // the Node running this staging script, so the finished app has no npm/Node
 // PATH dependency.
 fs.mkdirSync(destinations.runtime, { recursive: true });
-const nodeSource = fs.realpathSync(process.execPath);
 const nodeDestination = path.join(destinations.runtime, 'node');
 fs.copyFileSync(nodeSource, nodeDestination);
 fs.chmodSync(nodeDestination, 0o755);
+fs.copyFileSync(nodeLicense, path.join(destinations.runtime, 'LICENSE'));
 
 fs.mkdirSync(destinations.chromium, { recursive: true });
 fs.cpSync(source, destinations.chromium, { recursive: true, dereference: true });

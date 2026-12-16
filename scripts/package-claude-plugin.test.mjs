@@ -35,6 +35,7 @@ function fixture(t) {
     ? fs.readFileSync(args.at(-1), 'utf8') : execFileSync(command, args, options);
   for (const relative of [
     'MacOS/retake-desktop', 'Resources/runtime/node', 'Resources/chromium/chrome-headless-shell',
+    'Resources/runtime/LICENSE',
     'Resources/workers/web-capture/index.js',
     'Resources/workers/web-capture/node_modules/playwright/package.json',
     'Resources/ui/dist/index.html', '_CodeSignature/CodeResources',
@@ -92,6 +93,16 @@ test('missing runtime fails without output', async t => {
   const f = fixture(t);
   fs.unlinkSync(path.join(f.app, 'Contents/Resources/runtime/node'));
   await assert.rejects(packagePlugin(f), /runtime file is missing/);
+  assert.equal(fs.existsSync(f.output), false);
+});
+
+test('missing or empty Node.js license prevents packaging', async t => {
+  const f = fixture(t);
+  const license = path.join(f.app, 'Contents/Resources/runtime/LICENSE');
+  fs.unlinkSync(license);
+  await assert.rejects(packagePlugin(f), /runtime\/LICENSE/);
+  fs.writeFileSync(license, '');
+  await assert.rejects(packagePlugin(f), /runtime\/LICENSE/);
   assert.equal(fs.existsSync(f.output), false);
 });
 

@@ -1,6 +1,6 @@
 [package]
 name = "retake-desktop"
-version = "0.1.2"
+version = "0.1.4"
 description = "Retake desktop review host"
 authors = ["retake"]
 license = "MIT"

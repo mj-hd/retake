@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "retake",
   "display_name": "Retake (macOS Apple Silicon)",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "description": "Visual review workspace for macOS on Apple Silicon, with a bundled Retake runtime",
   "author": {
     "name": "mj-hd",

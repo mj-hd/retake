@@ -22,10 +22,13 @@ export function cargoVersion(text, section) {
 export function checkReleaseVersion(root, tag) {
   const expected = tag?.replace(/^v/, '');
   if (!expected) throw new Error('A release version is required');
+  const uiLock = readJson(path.join(root, 'ui/package-lock.json'));
   const versions = {
     'workspace Cargo.toml': cargoVersion(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8'), 'workspace.package'),
     'desktop Cargo.toml': cargoVersion(fs.readFileSync(path.join(root, 'ui/src-tauri/Cargo.toml'), 'utf8'), 'package'),
     'UI package.json': readJson(path.join(root, 'ui/package.json')).version,
+    'UI package-lock.json': uiLock.version,
+    'UI package-lock.json root package': uiLock.packages?.['']?.version,
   };
   const mismatches = Object.entries(versions).filter(([, version]) => version !== expected);
   if (mismatches.length) throw new Error(`Tag version ${expected} does not match: ${JSON.stringify(Object.fromEntries(mismatches))}`);

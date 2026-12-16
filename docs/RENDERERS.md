@@ -34,9 +34,9 @@ Web and local HTML targets are currently immutable image snapshots in the review
 
 The renderer uses Playwright Chromium at the requested viewport (1280×800 by default), stores a 2× PNG, and records visible DOM element bounds in CSS pixels. A comment can therefore resolve to nearby tags, text, and XPath-like references without contacting the page again at submission time.
 
-- `web` accepts HTTP/HTTPS URLs only. Localhost and private IP addresses are not restricted.
-- For local HTML, use `html` with a file `path`. Chromium renders the HTML, including relative CSS, images, and JavaScript. Spaces, Unicode, `#`, and `?` in filenames are supported.
-- HTML is reviewed as a scrollable full-document PNG (up to 12,000 CSS pixels per side), not as raw HTML source. The review remains a frozen snapshot rather than a live interactive page.
+- `web` accepts HTTP/HTTPS URLs only.
+- For local HTML, use `html` with a file `path`. Chromium renders the HTML, including relative CSS, images, and JavaScript.
+- HTML is reviewed as a scrollable full-document PNG (up to 12,000 CSS pixels per side).
 
 ## Markdown
 

@@ -87,14 +87,16 @@ export async function packagePlugin({ root = ROOT, app, output, version, run = e
     'Contents/MacOS/retake-desktop',
     'Contents/Resources/runtime/node',
     'Contents/Resources/chromium/chrome-headless-shell',
+    'Contents/Resources/runtime/LICENSE',
     'Contents/Resources/workers/web-capture/index.js',
     'Contents/Resources/workers/web-capture/node_modules/playwright/package.json',
     'Contents/Resources/ui/dist/index.html',
   ];
   for (const relative of required) {
     const filename = path.join(app, relative);
-    if (!fs.existsSync(filename) || !fs.statSync(filename).isFile()) {
-      throw new Error(`Required bundled runtime file is missing: ${relative}`);
+    const info = fs.statSync(filename, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size === 0) {
+      throw new Error(`Required bundled runtime file is missing or empty: ${relative}`);
     }
   }
   for (const relative of required.slice(0, 3)) {

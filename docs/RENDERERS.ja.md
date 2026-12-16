@@ -32,9 +32,9 @@
 
 Playwright Chromiumを指定ビューポート（標準は1280×800）で実行し、2倍解像度のPNGと表示中DOM要素の境界をCSSピクセルで記録します。コメントの位置は近くのtag、text、XPathに解決されます
 
-- `web`はHTTP／HTTPSのURL専用です。localhostやプライベートIPアドレスの制限はありません
-- ローカルHTMLは`html`の`path`へ指定します。ブラウザでHTMLを描画し、相対パスのCSS・画像・JavaScriptも読み込みます。ファイル名の空白・日本語・`#`・`?`も扱えます
-- HTMLはスクロール可能な全文PNGとしてレビューできます（各辺12,000 CSSピクセルまで）。HTMLソースの表示ではなく、描画結果のスナップショットです。レビュー画面内でページを直接操作する方式ではありません
+- `web`はHTTP／HTTPSのURL専用です
+- ローカルHTMLは`html`の`path`へ指定します。ブラウザでHTMLを描画し、相対パスのCSS・画像・JavaScriptも読み込みます
+- HTMLはスクロール可能な全文PNGとしてレビューできます（各辺12,000 CSSピクセルまで）
 
 ## Markdown
 

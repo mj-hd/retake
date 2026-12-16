@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "retake-core"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3095,7 +3095,7 @@ dependencies = [
 
 [[package]]
 name = "retake-desktop"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "retake-server",
  "serde",
@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "retake-renderers"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "retake-server"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3161,7 +3161,7 @@ dependencies = [
 
 [[package]]
 name = "retake-store"
-version = "0.1.2"
+version = "0.1.4"
 dependencies = [
  "hex",
  "jiff",
