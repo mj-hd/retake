@@ -1,4 +1,5 @@
 use crate::review_service::ReviewService;
+use futures::{future::abortable, stream::FuturesUnordered, StreamExt};
 use retake_core::{RuntimePaths, Target, TargetKind, Viewport};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -126,7 +127,26 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
     let mut lines = stdin_lines();
 
     let mut stdout = io::stdout();
-    while let Some(line) = lines.recv().await {
+    // Keep reading notifications and EOF during long polls. Dropping an
+    // aborted wait also releases its review's watch subscription.
+    let mut waits = FuturesUnordered::new();
+    let mut handles = std::collections::HashMap::<Value, futures::future::AbortHandle>::new();
+    loop {
+        let line = tokio::select! {
+            Some((id, result)) = waits.next(), if !waits.is_empty() => {
+                handles.remove(&id);
+                if let Ok(result) = result {
+                    let response = json!({"jsonrpc":"2.0","id":id,"result":tool_result(result)});
+                    writeln!(stdout, "{response}")?;
+                    stdout.flush()?;
+                }
+                continue;
+            }
+            line = lines.recv() => match line {
+                Some(line) => line,
+                None => break,
+            }
+        };
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -138,6 +158,29 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
         let id = req.get("id").cloned();
         let method = req["method"].as_str().unwrap_or("").to_string();
         let params = req.get("params").cloned().unwrap_or(json!({}));
+        if method == "notifications/cancelled" {
+            if let Some(handle) = handles.get(&params["requestId"]) {
+                handle.abort();
+            }
+            continue;
+        }
+        let Some(id) = id else { continue };
+        if method == "tools/call"
+            && matches!(params["name"].as_str(), Some("wait_review" | "wait_reply"))
+        {
+            let service = service.clone();
+            let (wait, handle) = abortable(async move {
+                let args = &params["arguments"];
+                if params["name"] == "wait_review" {
+                    handle_wait_review(service, args).await
+                } else {
+                    handle_wait_reply(service, args).await
+                }
+            });
+            handles.insert(id.clone(), handle);
+            waits.push(async move { (id, wait.await) });
+            continue;
+        }
 
         let resp = match method.as_str() {
             "initialize" => json!({
@@ -167,7 +210,7 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
                     },
                     {
                         "name": "wait_review",
-                        "description": "Wait for review submission, cancellation, chat handoff (status chat), or timeout",
+                        "description": "Wait for submission, cancellation, chat handoff or timeout. Repeat while pending. On submitted, use update_review after changes or finish_review if no more revisions are needed. Stop on finished.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -179,7 +222,7 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
                     },
                     {
                         "name": "update_review",
-                        "description": "Capture revised targets after acting on feedback. Appends an immutable revision to the submitted review, asks the owned review browser to come to the foreground, and shows the before/after diff. Pass the same targets in the same order as open_review. In the same assistant turn, immediately call wait_review with timeout_ms: 600000 and repeat while pending; never stop after update_review.",
+                        "description": "Capture revised targets after acting on feedback. Appends an immutable revision to the submitted review, asks the owned review browser to come to the foreground, and shows the before/after diff. Always pass message: one short sentence, in the reviewer's language, saying what changed; the window displays it when the revision appears. Pass the same targets in the same order as open_review. In the same assistant turn, immediately call wait_review with timeout_ms: 600000 and repeat while pending; never stop after update_review.",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -189,9 +232,23 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
                                     "description": "The same target definitions, in the same order, as open_review.",
                                     "items": target_schema(),
                                     "minItems": 1
-                                }
+                                },
+                                "message": {"type": "string", "maxLength": MAX_UPDATE_MESSAGE, "description": "What changed in this revision, for the reviewer. One short sentence."}
                             },
                             "required": ["review_id", "targets"]
+                        }
+                    },
+                    {
+                        "name": "finish_review",
+                        "description": "Complete a submitted review. The owned window shows a summary and closes after 10 seconds unless the reviewer goes back to the comments. Use mode close only to skip the summary and close immediately. Do not call if another revision is needed.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "review_id": {"type": "string"},
+                                "message": {"type": "string", "maxLength": 2000, "description": "Optional completion summary for the reviewer."},
+                                "mode": {"type": "string", "enum": ["summary", "close"], "default": "summary", "description": "Show the completion screen or close this review's owned window."}
+                            },
+                            "required": ["review_id"]
                         }
                     },
                     {
@@ -209,7 +266,7 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
                     },
                     {
                         "name": "wait_reply",
-                        "description": "Wait for a question reply, or status chat if the user chooses to answer in the original chat",
+                        "description": "Wait for a question reply. Repeat only while pending. Stop on replied, chat (answer in the original chat), or cancelled (review cancelled).",
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -225,51 +282,51 @@ async fn serve_mcp_requests(service: Arc<ReviewService>, base_url: &str) -> anyh
             "tools/call" => {
                 let tool = params["name"].as_str().unwrap_or("");
                 let args = &params["arguments"];
-                match tool {
-                    "open_review" => {
-                        match handle_open_review(service.clone(), args, base_url).await {
-                            Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
-                            Err(e) => {
-                                json!({"isError": true, "content": [{"type":"text", "text": e.to_string()}] })
-                            }
-                        }
-                    }
-                    "wait_review" => match handle_wait_review(service.clone(), args).await {
-                        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
-                        Err(e) => {
-                            json!({"isError": true, "content": [{"type":"text", "text": e.to_string()}] })
-                        }
-                    },
-                    "update_review" => match handle_update_review(service.clone(), args).await {
-                        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
-                        Err(e) => json!({"isError": true, "content": [{"type":"text", "text": e}]}),
-                    },
-                    "review_message" => match handle_review_message(service.clone(), args) {
-                        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
-                        Err(e) => json!({"isError": true, "content": [{"type":"text", "text": e}]}),
-                    },
-                    "wait_reply" => match handle_wait_reply(service.clone(), args).await {
-                        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}]}),
-                        Err(e) => json!({"isError": true, "content": [{"type":"text", "text": e}]}),
-                    },
-                    _ => {
-                        json!({"isError": true, "content": [{"type":"text","text":"unknown tool"}]})
-                    }
-                }
+                tool_result(match tool {
+                    "open_review" => handle_open_review(service.clone(), args, base_url).await,
+                    "update_review" => handle_update_review(service.clone(), args).await,
+                    "review_message" => handle_review_message(service.clone(), args),
+                    "finish_review" => handle_finish_review(&service, args).await,
+                    _ => Err("unknown tool".into()),
+                })
             }
             _ => json!({}),
         };
 
-        let response = if let Some(i) = id {
-            json!({ "jsonrpc": "2.0", "id": i, "result": resp })
-        } else {
-            json!({ "jsonrpc": "2.0", "result": resp })
-        };
+        let response = json!({ "jsonrpc": "2.0", "id": id, "result": resp });
         let out = serde_json::to_string(&response)? + "\n";
         stdout.write_all(out.as_bytes())?;
         stdout.flush()?;
     }
     Ok(())
+}
+
+fn tool_result(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(v) => json!({"content": [{"type":"text", "text": v.to_string()}]}),
+        Err(e) => json!({"isError": true, "content": [{"type":"text","text": e}]}),
+    }
+}
+
+async fn handle_finish_review(service: &ReviewService, args: &Value) -> Result<Value, String> {
+    let id = args["review_id"].as_str().ok_or("review_id required")?;
+    let mode = match args.get("mode") {
+        None => "summary",
+        Some(value) if value == "summary" => "summary",
+        Some(value) if value == "close" => "close",
+        _ => return Err("mode must be summary or close".into()),
+    };
+    let message = args
+        .get("message")
+        .map(|value| value.as_str().ok_or("message must be text"))
+        .transpose()?;
+    service
+        .finish_review(id, message)
+        .map_err(|e| e.to_string())?;
+    if mode == "close" {
+        service.close_browser(id).await;
+    }
+    Ok(json!({"review_id": id, "status": "finished", "mode":mode}))
 }
 
 fn stdin_lines() -> mpsc::UnboundedReceiver<io::Result<String>> {
@@ -351,7 +408,10 @@ async fn handle_open_review(
         .unwrap_or(true);
     let browser_opened =
         if open_browser && std::env::var("RETAKE_OPEN_BROWSER").as_deref() != Ok("0") {
-            match service.open_browser(&review_id, &url).await {
+            // Only the dedicated window should start the completion countdown.
+            // Keep this hint out of the review URL shared with the user.
+            let owned_url = format!("{url}&owned=1");
+            match service.open_browser(&review_id, &owned_url).await {
                 Ok(()) => true,
                 Err(err) => {
                     // The review remains usable through the URL when no GUI is available.
@@ -429,14 +489,32 @@ fn parse_targets(args: &Value) -> Result<Vec<Target>, String> {
     Ok(targets)
 }
 
+const MAX_UPDATE_MESSAGE: usize = 120;
+
+// Checked before capturing, so a bad message never costs a finished capture.
+fn update_message(args: &Value) -> Result<Option<String>, String> {
+    let Some(value) = args.get("message").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let text = value.as_str().ok_or("message must be text")?;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > MAX_UPDATE_MESSAGE {
+        return Err(format!(
+            "message must be at most {MAX_UPDATE_MESSAGE} characters"
+        ));
+    }
+    Ok(Some(text).filter(|text| !text.is_empty()))
+}
+
 async fn handle_update_review(service: Arc<ReviewService>, args: &Value) -> Result<Value, String> {
     let review_id = args
         .get("review_id")
         .and_then(Value::as_str)
         .ok_or("review_id required")?;
     let targets = parse_targets(args)?;
+    let message = update_message(args)?;
     let revision = service
-        .update_review(review_id, targets)
+        .update_review(review_id, targets, message.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     let browser_focus_requested = service.focus_browser(review_id).await;
@@ -487,6 +565,7 @@ async fn handle_wait_reply(service: Arc<ReviewService>, args: &Value) -> Result<
     let (status, text) = match reply {
         crate::review_service::ReplyOutcome::Pending => ("pending", None),
         crate::review_service::ReplyOutcome::Chat => ("chat", None),
+        crate::review_service::ReplyOutcome::Cancelled => ("cancelled", None),
         crate::review_service::ReplyOutcome::Replied(text) => ("replied", Some(text)),
     };
     Ok(json!({ "review_id": review_id, "message_id": message_id, "status": status, "reply": text }))
@@ -506,15 +585,104 @@ async fn handle_wait_review(service: Arc<ReviewService>, args: &Value) -> Result
         .wait_review(&rid, to)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(serde_json::to_value(&res).unwrap())
+    let mut response = serde_json::to_value(&res).unwrap();
+    if res.status == "submitted" {
+        service.mark_delivered(&rid).map_err(|e| e.to_string())?;
+        response["next_action"] = json!("After changes call update_review and wait again. If no revision is needed, call finish_review with a short summary before ending your turn.");
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{find_runtime_path_from, forward_lines, parse_targets, target_schema};
+    use super::{
+        find_runtime_path_from, forward_lines, handle_finish_review, handle_wait_review,
+        parse_targets, target_schema, ReviewService,
+    };
     use retake_core::TargetKind;
+    use serde_json::json;
+    use std::sync::Arc;
     use std::{fs, io::Cursor};
     use tokio::sync::mpsc;
+
+    #[test]
+    fn update_messages_are_single_line_and_bounded() {
+        let parse = |message| super::update_message(&json!({ "message": message }));
+        assert_eq!(super::update_message(&json!({})).unwrap(), None);
+        assert_eq!(parse(json!(" \n ")).unwrap(), None);
+        assert_eq!(
+            parse(json!("Moved\n the title ")).unwrap().as_deref(),
+            Some("Moved the title")
+        );
+        assert!(parse(json!("あ".repeat(120))).is_ok());
+        assert!(parse(json!("あ".repeat(121))).is_err());
+        assert!(parse(json!(1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn dropped_wait_releases_listener_and_next_wait_delivers_saved_feedback() {
+        let store = Arc::new(retake_store::ReviewStore::new());
+        let id = store
+            .create_review(None, vec![], store.generate_token())
+            .unwrap();
+        let service = Arc::new(ReviewService::new(store.clone(), None));
+        let args = json!({"review_id":id, "timeout_ms":600000});
+        {
+            let mut wait = Box::pin(handle_wait_review(service.clone(), &args));
+            assert!(futures::poll!(&mut wait).is_pending());
+            assert!(service.view(&id).unwrap().activity.waiting);
+        }
+        assert!(!service.view(&id).unwrap().activity.waiting);
+        store
+            .submit_review(
+                &id,
+                vec![],
+                retake_core::Generation {
+                    variants_enabled: false,
+                    count: 1,
+                    guides: vec![],
+                },
+            )
+            .unwrap();
+        let view = service.view(&id).unwrap();
+        assert_eq!(view.result.status, "submitted");
+        assert!(!view.activity.delivered);
+        // Submission reserves an empty provisional revision until a real
+        // revision or finish_review replaces it.
+        assert_eq!(view.revisions.len(), 2);
+        assert!(view.revisions[1].snapshots.is_empty());
+        let result = handle_wait_review(service.clone(), &args).await.unwrap();
+        assert_eq!(result["status"], "submitted");
+        assert!(service.view(&id).unwrap().activity.delivered);
+        assert!(
+            handle_finish_review(&service, &json!({"review_id":id,"mode":"invalid"}))
+                .await
+                .is_err()
+        );
+        assert_eq!(service.view(&id).unwrap().result.status, "submitted");
+        let result = handle_finish_review(&service, &json!({"review_id":id,"message":"Checked"}))
+            .await
+            .unwrap();
+        assert_eq!(result["mode"], "summary");
+        let closed = handle_finish_review(&service, &json!({"review_id":id,"mode":"close"}))
+            .await
+            .unwrap();
+        assert_eq!(closed["mode"], "close");
+        assert_eq!(
+            service
+                .view(&id)
+                .unwrap()
+                .activity
+                .finish_message
+                .as_deref(),
+            Some("Checked")
+        );
+        assert_eq!(service.view(&id).unwrap().revisions.len(), 1);
+        assert_eq!(
+            handle_wait_review(service, &args).await.unwrap()["status"],
+            "finished"
+        );
+    }
 
     #[test]
     fn finds_assets_beside_a_packaged_bin_directory() {

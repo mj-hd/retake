@@ -1,9 +1,9 @@
 import { sceneSelectionPlacement } from './CodeSceneTypes.ts';
 import type { SceneEntry, SceneSelection } from './CodeSceneTypes.ts';
-import { messages } from './i18n.ts';
-import { useReviewStore } from './reviewStore.ts';
+import CommentPin, { usePinPreview } from './CommentPin.tsx';
 
 interface Props {
+  editable: boolean;
   entries: SceneEntry[];
   active: number | null;
   draft: SceneSelection | null;
@@ -15,6 +15,7 @@ interface Props {
 }
 
 export default function CodeSceneAnnotations({
+  editable,
   entries,
   active,
   draft,
@@ -24,10 +25,7 @@ export default function CodeSceneAnnotations({
   viewSize,
   onActivate,
 }: Props) {
-  const t = messages[useReviewStore((state) => state.locale)];
-  const stopPointerPropagation = useCallback((event: PointerEvent) => event.stopPropagation(), []);
-  const clearActive = useCallback(() => onActivate(null), [onActivate]);
-  const toggleEntry = useCallback((index: number) => onActivate(active === index ? null : index), [active, onActivate]);
+  const preview = usePinPreview(active, !!draft || !!rubber);
   return (
     <>
       {entries.map((entry) => {
@@ -45,30 +43,16 @@ export default function CodeSceneAnnotations({
                 }}
               />
             )}
-            <div
-              className={`scene-pin-group ${active === entry.index ? 'scene-pin-group-active' : ''} ${placement.edgeRight ? 'scene-pin-edge-right' : ''} ${placement.edgeBottom ? 'scene-pin-edge-bottom' : ''}`}
+            <CommentPin
+              index={entry.index}
+              comment={entry.comment}
+              active={active}
+              preview={preview}
+              editable={editable}
+              onActivate={onActivate}
+              sceneEdges={`${placement.edgeRight ? 'scene-pin-edge-right' : ''} ${placement.edgeBottom ? 'scene-pin-edge-bottom' : ''}`}
               style={{ left: placement.x, top: placement.y, transform: `scale(${1 / zoom})` }}
-              onPointerDown={stopPointerPropagation}
-            >
-              <button
-                className={`scene-pin ${active === entry.index ? 'scene-pin-active' : ''}`}
-                onClick={() => toggleEntry(entry.index)}
-                aria-label={t.pinLabel(entry.index + 1, entry.comment)}
-              >
-                {entry.index + 1}
-              </button>
-              {active === entry.index && (
-                <div className="scene-pin-popover">
-                  <span className="popover-top">
-                    <strong>#{entry.index + 1}</strong>
-                    <button className="icon-button" onClick={clearActive} aria-label={t.close}>
-                      ×
-                    </button>
-                  </span>
-                  <p>{entry.comment}</p>
-                </div>
-              )}
-            </div>
+            />
           </div>
         );
       })}
@@ -103,5 +87,3 @@ export default function CodeSceneAnnotations({
     </>
   );
 }
-import { useCallback } from 'react';
-import type { PointerEvent } from 'react';

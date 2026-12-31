@@ -49,7 +49,7 @@ export default function ImageDiff({ before, after, assetSrc, onImageLoad, onSlid
         <div className="diff-slider-scroll">
           <div
             className="diff-slider"
-            style={{ width: `${zoom * 100}%` }}
+            style={{ width: before.width * zoom }}
             onPointerDown={startSliderDrag}
             onPointerMove={moveSlider}
           >
@@ -69,7 +69,7 @@ export default function ImageDiff({ before, after, assetSrc, onImageLoad, onSlid
           </div>
         </div>
       ) : diffMode === 'difference' ? (
-        <div className="diff-overlay" style={{ width: `${zoom * 100}%` }}>
+        <div className="diff-overlay" style={{ width: before.width * zoom }}>
           <img src={assetSrc(before)} alt={t.before} onLoad={onImageLoad} />
           <img src={assetSrc(after)} alt={t.after} />
         </div>
@@ -77,13 +77,13 @@ export default function ImageDiff({ before, after, assetSrc, onImageLoad, onSlid
         <>
           <div className="diff-side" onScroll={(event) => syncScroll(event.currentTarget)}>
             <strong>{t.before}</strong>
-            <div className="diff-image-wrap" style={{ width: `${zoom * 100}%` }}>
+            <div className="diff-image-wrap" style={{ width: before.width * zoom }}>
               <img src={assetSrc(before)} alt={t.before} onLoad={onImageLoad} />
             </div>
           </div>
           <div className="diff-side" onScroll={(event) => syncScroll(event.currentTarget)}>
             <strong>{t.after}</strong>
-            <div className="diff-image-wrap" style={{ width: `${zoom * 100}%` }}>
+            <div className="diff-image-wrap" style={{ width: after.width * zoom }}>
               <img src={assetSrc(after)} alt={t.after} />
             </div>
           </div>

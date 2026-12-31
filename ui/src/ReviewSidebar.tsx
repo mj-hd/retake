@@ -4,8 +4,10 @@ import { useReviewStore } from './reviewStore.ts';
 import type { Annotation, Snapshot } from './types.ts';
 
 interface Props {
+  open: boolean;
+  onNavigate: () => void;
   visibleAnnotations: Annotation[];
-  displayedSnapshots: Snapshot[];
+  snapshots: Snapshot[];
   latestRevision: number;
   editable: boolean;
   onBeforeViewChange: () => void;
@@ -27,8 +29,10 @@ function EmptyCommentsIcon() {
 }
 
 export default function ReviewSidebar({
+  open,
+  onNavigate,
   visibleAnnotations,
-  displayedSnapshots,
+  snapshots,
   latestRevision,
   editable,
   onBeforeViewChange,
@@ -43,10 +47,9 @@ export default function ReviewSidebar({
   const setSelectedRevision = useReviewStore((state) => state.setSelectedRevision);
   const setDiffMode = useReviewStore((state) => state.setDiffMode);
   const annotations = useReviewStore((state) => state.annotations);
-  const setAnnotations = useReviewStore((state) => state.setAnnotations);
+  const removeAnnotation = useReviewStore((state) => state.removeAnnotation);
   const active = useReviewStore((state) => state.active);
   const setActive = useReviewStore((state) => state.setActive);
-  const setDraft = useReviewStore((state) => state.setDraft);
   const t = messages[locale];
   const count = (value: number) => formatCount(value, locale);
 
@@ -57,28 +60,20 @@ export default function ReviewSidebar({
   }, [onBeforeViewChange, setDiffMode, setSidebarTab]);
   const showHistory = useCallback(() => {
     setSidebarTab('history');
-    setDraft(null);
-  }, [setDraft, setSidebarTab]);
+  }, [setSidebarTab]);
   const showRevision = useCallback(
     (number: number) => {
       onBeforeViewChange();
       setSelectedRevision(number);
       setDiffMode('off');
       setActive(null);
-      setDraft(null);
+      onNavigate();
     },
-    [onBeforeViewChange, setActive, setDiffMode, setDraft, setSelectedRevision],
-  );
-  const removeAnnotation = useCallback(
-    (index: number) => {
-      setAnnotations((current) => current.filter((_, item) => item !== index));
-      setActive(null);
-    },
-    [setActive, setAnnotations],
+    [onBeforeViewChange, onNavigate, setActive, setDiffMode, setSelectedRevision],
   );
 
   return (
-    <aside className="sidebar">
+    <aside id="review-sidebar" className="sidebar" aria-hidden={!open}>
       <div className="sidebar-tabs" role="tablist" aria-label={t.review}>
         <button role="tab" aria-selected={sidebarTab === 'comments'} onClick={showComments}>
           {t.feedback} {count(visibleAnnotations.length)}
@@ -92,17 +87,16 @@ export default function ReviewSidebar({
           {[...(review.revisions ?? [])].reverse().map((revision) => (
             <button
               key={revision.number}
-              className={`history-row ${selectedRevision === revision.number ? 'history-row-active' : ''} ${revision.snapshots.length === 0 && status === 'updating' ? 'history-row-updating' : ''}`}
+              className={`history-row ${selectedRevision === revision.number ? 'history-row-active' : ''} ${revision.snapshots.length === 0 ? 'history-row-updating' : ''}`}
               onClick={() => showRevision(revision.number)}
             >
-              <span>{formatDateTime(revision.created_at, locale)}</span>
-              {revision.snapshots.length === 0 && status === 'updating' && (
-                <span className="visually-hidden">{t.updating}</span>
-              )}
+              <span className="history-row-body">
+                {revision.message && <strong title={revision.message}>{revision.message}</strong>}
+                <span>{formatDateTime(revision.created_at, locale)}</span>
+              </span>
+              {revision.snapshots.length === 0 && <span className="visually-hidden">{t.updating}</span>}
               <span className="history-row-meta">
-                {revision.number === latestRevision && !(revision.snapshots.length === 0 && status === 'updating') && (
-                  <small>{t.latest}</small>
-                )}
+                {revision.number === latestRevision && revision.snapshots.length !== 0 && <small>{t.latest}</small>}
                 <small>
                   {t.feedback}{' '}
                   {count(
@@ -123,13 +117,16 @@ export default function ReviewSidebar({
               <div className="comment-item" data-comment-index={index} key={index}>
                 <button
                   className={`comment-row ${active === index ? 'comment-row-active' : ''}`}
-                  onClick={() => onFocusAnnotation(index, annotation)}
+                  onClick={() => {
+                    onFocusAnnotation(index, annotation);
+                    onNavigate();
+                  }}
                 >
                   <span className="row-number">{index + 1}</span>
                   <span className="row-body">
                     <strong>{annotation.comment}</strong>
                     <small>
-                      {displayedSnapshots.find((snapshot) => snapshot.id === annotation.snapshot_id)?.label} ·{' '}
+                      {snapshots.find((snapshot) => snapshot.id === annotation.snapshot_id)?.label} ·{' '}
                       {annotation.selection.kind === 'rect' ? t.selection : t.pin}
                     </small>
                   </span>

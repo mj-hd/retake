@@ -131,7 +131,7 @@ pub struct VariationGuide {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReviewResult {
-    pub status: String, // "submitted" | "cancelled" | "pending"
+    pub status: String, // "submitted" | "finished" | "cancelled" | "pending" | "chat"
     pub review_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Vec<Annotation>>,

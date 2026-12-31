@@ -246,6 +246,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cd ../workers/web-capture
 npx playwright install chromium-headless-shell
 RETAKE_TEST_BROWSER=1 npm test
+node --test tests/review-ui.test.mjs
 ```
 
 ### Releasing

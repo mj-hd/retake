@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { imageViewAnchor, stepZoom } from './geometry.ts';
 import { useReviewStore } from './reviewStore.ts';
 
-const clampZoom = (zoom: number) => Math.min(4, Math.max(0.25, zoom));
-
 function viewSurface(pane: HTMLElement): HTMLElement {
-  return pane.querySelector<HTMLElement>('.diff-slider-scroll, .image-diff-highlight, .diff-side, .code-diff') ?? pane;
+  return (
+    pane.querySelector<HTMLElement>(
+      '.canvas-scroll, .diff-slider-scroll, .image-diff-highlight, .diff-side, .code-diff',
+    ) ?? pane
+  );
 }
 
 function viewImage(pane: HTMLElement): HTMLImageElement | null {
@@ -22,8 +25,6 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
   const diffMode = useReviewStore((state) => state.diffMode);
   const zoom = useReviewStore((state) => state.zoom);
   const setZoom = useReviewStore((state) => state.setZoom);
-  const paneSizes = useReviewStore((state) => state.paneSizes);
-  const setPaneSizes = useReviewStore((state) => state.setPaneSizes);
   const canvasRef = useRef<HTMLElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const restoringView = useRef(false);
@@ -37,12 +38,15 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
     if (!key) return;
     const surface = viewSurface(pane);
     const image = viewImage(pane);
-    if (image && image.getBoundingClientRect().width) {
-      const frame = surface.getBoundingClientRect();
-      const rect = image.getBoundingClientRect();
+    const rect = image?.getBoundingClientRect();
+    if (rect?.width && rect.height) {
+      const range = {
+        width: surface.scrollWidth - surface.clientWidth,
+        height: surface.scrollHeight - surface.clientHeight,
+      };
+      const previous = viewAnchors.current[key];
       viewAnchors.current[key] = {
-        x: Math.min(1, Math.max(0, (frame.left + frame.width / 2 - rect.left) / rect.width)),
-        y: Math.min(1, Math.max(0, (frame.top + frame.height / 2 - rect.top) / rect.height)),
+        ...imageViewAnchor(surface.getBoundingClientRect(), rect, range, previous?.image ? previous : undefined),
         image: true,
       };
     } else if (surface.classList.contains('code-diff')) {
@@ -60,6 +64,21 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
     viewTransitionEpoch.current++;
   }, [rememberCanvasView]);
 
+  const fitSnapshot = useCallback(() => {
+    const surface = gridRef.current?.querySelector<HTMLElement>('.canvas-scroll');
+    const image = surface?.querySelector('img');
+    if (!surface || !image) return;
+    const padding = parseFloat(getComputedStyle(surface).paddingLeft) * 2;
+    const scale = Math.min(
+      (surface.clientWidth - padding) / image.width,
+      (surface.clientHeight - padding) / image.height,
+    );
+    if (scale > 0 && scale < 1) {
+      beginViewTransition();
+      setZoom(scale);
+    }
+  }, [beginViewTransition, setZoom]);
+
   const restoreCanvasView = useCallback((): boolean => {
     const pane = gridRef.current?.querySelector<HTMLElement>('.canvas-pane');
     if (!pane) return false;
@@ -68,9 +87,6 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
     if (!anchor) return true;
     const surface = viewSurface(pane);
     const image = viewImage(pane);
-    // A newly mounted pane starts with a fallback size. Wait for its measured
-    // size before restoring or the saved position would clamp to the top.
-    if (anchor.image && !paneSizes[pane.dataset.snapshotId ?? '']) return false;
     if (anchor.image && image && image.getBoundingClientRect().height) {
       const frame = surface.getBoundingClientRect();
       const rect = image.getBoundingClientRect();
@@ -84,7 +100,7 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
       return true;
     }
     return !anchor.image && !!pane.querySelector('.scene-viewport');
-  }, [paneSizes]);
+  }, []);
 
   const finishViewTransition = useCallback(() => {
     if (!restoreCanvasView()) return;
@@ -96,29 +112,7 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
 
   useLayoutEffect(() => {
     if (!isCapturing) finishViewTransition();
-  }, [selectedRevision, activeGroup, diffMode, isCapturing, zoom, paneSizes, finishViewTransition]);
-
-  useEffect(() => {
-    const grid = gridRef.current;
-    if (!grid) return;
-    const observer = new ResizeObserver((entries) => {
-      setPaneSizes((previous) => {
-        let next = previous;
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.snapshotId;
-          if (!id) continue;
-          const width = entry.target.clientWidth;
-          const height = entry.target.clientHeight;
-          if (previous[id]?.width === width && previous[id]?.height === height) continue;
-          if (next === previous) next = { ...previous };
-          next[id] = { width, height };
-        }
-        return next;
-      });
-    });
-    grid.querySelectorAll('.canvas-pane:not(.scene-pane)').forEach((pane) => observer.observe(pane));
-    return () => observer.disconnect();
-  }, [groupsKey, activeGroup, setPaneSizes]);
+  }, [selectedRevision, activeGroup, diffMode, isCapturing, zoom, groupsKey, finishViewTransition]);
 
   useEffect(() => {
     const element = canvasRef.current;
@@ -127,11 +121,19 @@ export function useCanvasView({ selectedRevision, activeGroup, isCapturing, grou
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       beginViewTransition();
-      setZoom((current) => clampZoom(current * (event.deltaY > 0 ? 0.9 : 1.1)));
+      setZoom((current) => stepZoom(current, event.deltaY > 0 ? 0.9 : 1.1));
     };
     element.addEventListener('wheel', onWheel, { passive: false });
     return () => element.removeEventListener('wheel', onWheel);
-  }, [beginViewTransition, setZoom]);
+  }, [groupsKey, beginViewTransition, setZoom]);
 
-  return { canvasRef, gridRef, restoringView, rememberCanvasView, beginViewTransition, finishViewTransition };
+  return {
+    canvasRef,
+    gridRef,
+    restoringView,
+    rememberCanvasView,
+    beginViewTransition,
+    finishViewTransition,
+    fitSnapshot,
+  };
 }

@@ -9,6 +9,11 @@ async function main() {
   let browser;
   let page;
   let closing = false;
+  const focus = async () => {
+    // A window manager may refuse activation; the review is still usable.
+    await page.bringToFront().catch(() => {});
+    await page.evaluate(() => window.focus()).catch(() => {});
+  };
   const close = async () => {
     if (closing) return;
     closing = true;
@@ -45,16 +50,13 @@ async function main() {
         // instead of leaving a windowless Chrome app in the macOS Dock.
         page.once('close', () => { if (!closing) closeAndExit(0); });
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 });
+        await focus();
         process.stdout.write('ready\n');
       } else if (line === 'close') {
         await close();
         return;
       } else if (line === 'focus') {
-        // The review owns this browser, so activating its only page is safe.
-        // Failures are non-fatal: the revision is still available even when
-        // the window manager refuses to move an app to the foreground.
-        await page?.bringToFront().catch(() => {});
-        await page?.evaluate(() => window.focus()).catch(() => {});
+        await focus();
       }
     }
   } finally {

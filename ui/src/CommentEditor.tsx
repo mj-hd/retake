@@ -1,57 +1,53 @@
 import { useCallback, useRef } from 'react';
 import type { ChangeEvent, KeyboardEvent, PointerEvent, RefObject } from 'react';
-import { shouldSubmitComment } from './commentEditorModel.ts';
+import { commentKeyAction } from './commentEditorModel.ts';
 import { messages } from './i18n.ts';
 import { useReviewStore } from './reviewStore.ts';
 
 interface Props {
+  snapshotId: string;
   textareaRef: RefObject<HTMLTextAreaElement>;
   onSubmit: () => void;
 }
 
-export default function CommentEditor({ textareaRef, onSubmit }: Props) {
+export default function CommentEditor({ snapshotId, textareaRef, onSubmit }: Props) {
   const locale = useReviewStore((state) => state.locale);
-  const comment = useReviewStore((state) => state.comment);
+  const comment = useReviewStore((state) => state.drafts[snapshotId]?.comment ?? '');
   const setComment = useReviewStore((state) => state.setComment);
   const setDraft = useReviewStore((state) => state.setDraft);
   const t = messages[locale];
   const composingRef = useRef(false);
-  const compositionEndedAtRef = useRef(0);
+  const compositionEndedAtRef = useRef(-Infinity);
+  const closeEditor = useCallback(() => setDraft(snapshotId, null), [setDraft, snapshotId]);
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      const nativeEvent = event.nativeEvent;
-      if (
-        shouldSubmitComment(
-          {
-            key: event.key,
-            shiftKey: event.shiftKey,
-            isComposing: nativeEvent.isComposing,
-            keyCode: nativeEvent.keyCode,
-          },
-          composingRef.current,
-          performance.now() - compositionEndedAtRef.current < 200,
-        )
-      ) {
-        event.preventDefault();
-        onSubmit();
-      }
-      if (event.key === 'Escape') setDraft(null);
+      const action = commentKeyAction(
+        event.nativeEvent,
+        composingRef.current,
+        performance.now() - compositionEndedAtRef.current < 200,
+      );
+      if (action !== 'native') event.preventDefault();
+      if (action === 'submit') onSubmit();
+      if (action === 'dismiss') closeEditor();
     },
-    [onSubmit, setDraft],
+    [closeEditor, onSubmit],
   );
   const stopPointerPropagation = useCallback((event: PointerEvent) => event.stopPropagation(), []);
-  const closeEditor = useCallback(() => setDraft(null), [setDraft]);
   const updateComment = useCallback(
-    (event: ChangeEvent<HTMLTextAreaElement>) => setComment(event.target.value),
-    [setComment],
+    (event: ChangeEvent<HTMLTextAreaElement>) => setComment(snapshotId, event.target.value),
+    [setComment, snapshotId],
   );
   const startComposition = useCallback(() => {
     composingRef.current = true;
-    compositionEndedAtRef.current = 0;
+    compositionEndedAtRef.current = -Infinity;
   }, []);
   const endComposition = useCallback(() => {
     composingRef.current = false;
     compositionEndedAtRef.current = performance.now();
+  }, []);
+  const onKeyUp = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // A second, deliberate Enter should submit even within the guard period.
+    if (event.key === 'Enter') compositionEndedAtRef.current = -Infinity;
   }, []);
   return (
     <div className="comment-editor" onPointerDown={stopPointerPropagation}>
@@ -66,6 +62,7 @@ export default function CommentEditor({ textareaRef, onSubmit }: Props) {
         value={comment}
         onChange={updateComment}
         onKeyDown={onKeyDown}
+        onKeyUp={onKeyUp}
         onCompositionStart={startComposition}
         onCompositionEnd={endComposition}
         placeholder={t.placeholder}

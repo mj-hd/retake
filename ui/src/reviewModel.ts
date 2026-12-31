@@ -56,22 +56,6 @@ export function filterAnnotationsForSnapshots(annotations: Annotation[], snapsho
   return annotations.filter((annotation) => snapshotIds.has(annotation.snapshot_id));
 }
 
-export function mergePendingRevision(
-  fetched: ReviewData,
-  pendingRevision: number | null,
-  current: ReviewData | null,
-): ReviewData {
-  if (!pendingRevision || latestRevisionNumber(fetched) >= pendingRevision) return fetched;
-  const optimistic = current?.revisions?.find((revision) => revision.number === pendingRevision);
-  if (!optimistic) return fetched;
-  return {
-    ...fetched,
-    status: 'updating',
-    snapshots: [],
-    revisions: [...(fetched.revisions ?? []), optimistic],
-  };
-}
-
 export function snapshotAtZoom(group: SnapshotGroup, zoom: number, sourceZoom: number): Snapshot {
   return group.levels.length > 1 && zoom > sourceZoom ? group.levels[group.levels.length - 1] : group.levels[0];
 }
@@ -91,27 +75,14 @@ export function matchingComparisonSnapshot(
   );
 }
 
-export function imageDisplayWidth(snapshot: Snapshot, pane: { width: number; height: number } | undefined): number {
-  const effectiveWidth = Math.max(240, (pane?.width ?? 0) - 40);
-  const effectiveHeight = Math.max(240, (pane?.height ?? 0) - 74);
-  return Math.max(
-    100,
-    snapshot.layout === 'document'
-      ? Math.min(effectiveWidth, snapshot.width * 2)
-      : Math.min(effectiveWidth, (effectiveHeight * snapshot.width) / Math.max(1, snapshot.height)),
-  );
-}
-
 interface PanePresentationOptions {
   group: SnapshotGroup;
   groupIndex: number;
   zoom: number;
   sourceZoom: number;
   annotations: Annotation[];
-  draft: { snapshotId: string; selection: Selection } | null;
   drag: Drag | null;
   comparison: ReviewRevision | undefined;
-  pane: { width: number; height: number } | undefined;
 }
 
 export function derivePanePresentation({
@@ -120,10 +91,8 @@ export function derivePanePresentation({
   zoom,
   sourceZoom,
   annotations,
-  draft,
   drag,
   comparison,
-  pane,
 }: PanePresentationOptions) {
   const snapshot = snapshotAtZoom(group, zoom, sourceZoom);
   return {
@@ -131,10 +100,10 @@ export function derivePanePresentation({
     entries: annotations
       .map((annotation, index) => ({ annotation, index }))
       .filter(({ annotation }) => annotation.snapshot_id === snapshot.id),
-    selected: draft?.snapshotId === snapshot.id ? draft.selection : null,
     currentDrag: drag?.snapshotId === snapshot.id ? drag : null,
     comparisonSnapshot: matchingComparisonSnapshot(comparison, snapshot, groupIndex),
-    imageWidth: imageDisplayWidth(snapshot, pane),
+    // Snapshot dimensions are logical pixels, even for 2x Markdown captures.
+    imageWidth: snapshot.width * zoom,
   };
 }
 
@@ -162,13 +131,13 @@ export function deriveReviewPresentation({
   const displayedSnapshots =
     review?.revisions?.find((revision) => revision.number === selectedRevision)?.snapshots ?? review?.snapshots ?? [];
   const latestRevision = latestRevisionNumber(review);
+  // An empty latest revision is a provisional frame: while an update is
+  // captured, and right after submission until a real revision lands.
   const isCapturing =
-    status === 'submitting' ||
-    (status === 'updating' && selectedRevision === latestRevision && displayedSnapshots.length === 0);
-  const ghostSnapshots =
-    status === 'submitting'
-      ? displayedSnapshots
-      : (review?.revisions?.find((revision) => revision.number === latestRevision - 1)?.snapshots ?? []);
+    (status === 'updating' || status === 'submitted') &&
+    selectedRevision === latestRevision &&
+    displayedSnapshots.length === 0;
+  const ghostSnapshots = review?.revisions?.find((revision) => revision.number === latestRevision - 1)?.snapshots ?? [];
   const comparison =
     selectedRevision < latestRevision
       ? review?.revisions?.find((revision) => revision.number === latestRevision)
@@ -179,7 +148,7 @@ export function deriveReviewPresentation({
     : editable
       ? annotations
       : (review?.feedback?.find((feedback) => feedback.number === selectedRevision)?.annotations ??
-        (status === 'submitted' && selectedRevision === latestRevision ? annotations : []));
+        (selectedRevision === latestRevision ? annotations : []));
   const visibleAnnotations = filterAnnotationsForSnapshots(
     candidateAnnotations,
     isCapturing ? ghostSnapshots : displayedSnapshots,

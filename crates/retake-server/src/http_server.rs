@@ -159,11 +159,8 @@ async fn get_review(
     } else {
         return Err(AppError::Auth);
     }
-    let state_res = state.service.get_state(&id)?;
-    let updating = state.service.is_updating(&id)?;
-    let revisions = state.service.get_revisions(&id)?;
-    let feedback = state.service.get_feedback(&id)?;
-    let messages = state.service.get_messages(&id)?;
+    let view = state.service.view(&id)?;
+    let revisions = &view.revisions;
     let snap_info = |s: &retake_core::StoredSnapshot| {
         let asset_url = format!("/api/reviews/{}/assets/{}", id, s.id);
         let mapping =
@@ -200,6 +197,7 @@ async fn get_review(
             serde_json::json!({
                 "number": rev.number,
                 "created_at": rev.created_at,
+                "message": rev.message,
                 "snapshots": rev.snapshots.iter().map(&snap_info).collect::<Vec<_>>()
             })
         })
@@ -210,13 +208,14 @@ async fn get_review(
         .unwrap_or_default();
     Ok(Json(serde_json::json!({
         "review_id": id,
-        "title": "", // store not keep title for get? add later
-        "status": if updating { "updating" } else { &state_res.status },
+        "title": view.title.unwrap_or_default(),
+        "status": view.result.status,
+        "activity": view.activity,
         "snapshots": snap_infos,
-        "annotations": state_res.annotations,
+        "annotations": view.result.annotations,
         "revisions": history,
-        "feedback": feedback.iter().map(|f| serde_json::json!({"number": f.number, "annotations": f.annotations})).collect::<Vec<_>>(),
-        "messages": messages,
+        "feedback": view.feedback.iter().map(|f| serde_json::json!({"number": f.number, "annotations": f.annotations})).collect::<Vec<_>>(),
+        "messages": view.messages,
     })))
 }
 

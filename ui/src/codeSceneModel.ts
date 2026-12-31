@@ -1,4 +1,4 @@
-import { clamp, clampZoom, rectFromPoints } from './geometry.ts';
+import { clamp, clampZoom, rectFromPoints, selectionFromPoints } from './geometry.ts';
 import type { Point, Rect, Size } from './geometry.ts';
 import type { SceneData, SceneFrame, SceneSelection, SceneSymbol } from './CodeSceneTypes.ts';
 
@@ -194,8 +194,5 @@ export function clientToScene(client: Point, bounds: Pick<Rect, 'x' | 'y'>, pan:
 }
 
 export function sceneSelection(start: Point, end: Point, moved: boolean, zoom: number): SceneSelection {
-  const rect = rectFromPoints(start, end);
-  return !moved || (rect.width * zoom < 4 && rect.height * zoom < 4)
-    ? { kind: 'point', ...(moved ? start : end) }
-    : { kind: 'rect', ...rect };
+  return moved ? selectionFromPoints(start, end, 4 / zoom) : { kind: 'point', ...end };
 }

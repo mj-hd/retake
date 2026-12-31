@@ -93,6 +93,7 @@ jobs:
           npm ci --ignore-scripts --legacy-peer-deps
           npx playwright install --with-deps chromium-headless-shell
           npm test
+          node --test tests/review-ui.test.mjs
 
       - name: Build server
         run: cargo build --locked --release --target "${{ matrix.target }}" -p retake-server

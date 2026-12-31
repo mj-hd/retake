@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { clampZoom } from './geometry.ts';
+import { stepZoom } from './geometry.ts';
 import { localeNames, messages } from './i18n.ts';
 import { useReviewStore } from './reviewStore.ts';
 import type { Locale } from './types.ts';
@@ -23,13 +23,32 @@ function systemTheme(): Theme {
 }
 
 interface Props {
+  showCompletion: boolean;
+  awaitingAI: boolean;
+  onCloseWindow: () => void;
   editable: boolean;
+  hasDraft: boolean;
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onBeforeZoom: () => void;
+  onFit?: () => void;
   onSubmit: () => void;
   onClose: () => void;
 }
 
-export default function Topbar({ editable, onBeforeZoom, onSubmit, onClose }: Props) {
+export default function Topbar({
+  showCompletion,
+  awaitingAI,
+  onCloseWindow,
+  editable,
+  hasDraft,
+  sidebarOpen,
+  onToggleSidebar,
+  onBeforeZoom,
+  onFit,
+  onSubmit,
+  onClose,
+}: Props) {
   const locale = useReviewStore((state) => state.locale);
   const setLocale = useReviewStore((state) => state.setLocale);
   const review = useReviewStore((state) => state.review);
@@ -42,6 +61,7 @@ export default function Topbar({ editable, onBeforeZoom, onSubmit, onClose }: Pr
   const [theme, setTheme] = useState<Theme>(() => themePreference.current ?? systemTheme());
   const languageRef = useRef<HTMLDivElement | null>(null);
   const t = messages[locale];
+  const sidebarLabel = sidebarOpen ? t.hideSidebar : t.showSidebar;
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -89,9 +109,9 @@ export default function Topbar({ editable, onBeforeZoom, onSubmit, onClose }: Pr
     },
     [onBeforeZoom, setZoom],
   );
-  const zoomOut = useCallback(() => changeZoom((current) => clampZoom(current / 1.25)), [changeZoom]);
+  const zoomOut = useCallback(() => changeZoom((current) => stepZoom(current, 0.8)), [changeZoom]);
   const resetZoom = useCallback(() => changeZoom(1), [changeZoom]);
-  const zoomIn = useCallback(() => changeZoom((current) => clampZoom(current * 1.25)), [changeZoom]);
+  const zoomIn = useCallback(() => changeZoom((current) => stepZoom(current, 1.25)), [changeZoom]);
   const toggleTheme = useCallback(
     () =>
       setTheme((current) => {
@@ -115,31 +135,37 @@ export default function Topbar({ editable, onBeforeZoom, onSubmit, onClose }: Pr
     [setLocale],
   );
 
-  const closeWindow = useCallback(() => {
-    if (!review) return;
-    void fetch(`/api/reviews/${encodeURIComponent(review.review_id)}/close`, { method: 'POST' }).then(
-      () => window.close(),
-      () => window.close(),
-    );
-  }, [review]);
-
   return (
-    <header className="topbar">
-      {(status === 'updating' || status === 'submitting') && <span className="topbar-loading" aria-hidden="true" />}
+    <header className={`topbar${showCompletion ? ' summary-topbar' : ''}`}>
+      {(status === 'updating' || status === 'submitting' || awaitingAI) && (
+        <span className="topbar-loading" aria-hidden="true" />
+      )}
       <div className="brand" role="img" aria-label="Retake">
         <BrandMark />
       </div>
-      <div className="zoom-controls topbar-zoom">
-        <button onClick={zoomOut} aria-label={t.zoomOut}>
-          −
-        </button>
-        <button className={`zoom-value${zoom !== 1 ? ' zoom-changed' : ''}`} onClick={resetZoom} title={t.fit}>
-          {Math.round(zoom * 100)}%
-        </button>
-        <button onClick={zoomIn} aria-label={t.zoomIn}>
-          ＋
-        </button>
-      </div>
+      {showCompletion ? (
+        review?.title && (
+          <span className="summary-title" title={review.title}>
+            {review.title}
+          </span>
+        )
+      ) : (
+        <div className="zoom-controls topbar-zoom">
+          <button onClick={zoomOut} aria-label={t.zoomOut}>
+            −
+          </button>
+          <button
+            className={`zoom-value${zoom !== 1 ? ' zoom-changed' : ''}`}
+            onClick={zoom === 1 && onFit ? onFit : resetZoom}
+            title={zoom === 1 && onFit ? t.fit : t.actualSize}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button onClick={zoomIn} aria-label={t.zoomIn}>
+            ＋
+          </button>
+        </div>
+      )}
       <div className="topbar-actions">
         <button
           className="theme-toggle"
@@ -177,19 +203,54 @@ export default function Topbar({ editable, onBeforeZoom, onSubmit, onClose }: Pr
             </div>
           )}
         </div>
-        {status !== 'submitted' && status !== 'cancelled' && status !== 'updating' && (
+        {status !== 'submitted' && status !== 'finished' && status !== 'cancelled' && status !== 'updating' && (
           <>
             <button className="button button-quiet" onClick={onClose} disabled={status !== 'ready'}>
               {t.closeReview}
             </button>
-            <button className="button button-primary" onClick={onSubmit} disabled={!editable || !annotationCount}>
+            <button
+              className="button button-primary"
+              onClick={onSubmit}
+              disabled={!editable || !annotationCount || hasDraft}
+              title={hasDraft ? t.finishDraft : undefined}
+            >
               {t.submit}
             </button>
           </>
         )}
-        {(status === 'submitted' || status === 'updating') && (
-          <button className="button button-quiet close-review" onClick={closeWindow}>
+        {!showCompletion && (status === 'submitted' || status === 'finished' || status === 'updating') && (
+          <button
+            className="button button-quiet close-review"
+            onClick={onCloseWindow}
+            title={t.closeWindow}
+            aria-label={t.closeWindow}
+          >
             {t.closeWindow}
+          </button>
+        )}
+        {review && !showCompletion && (
+          <button
+            type="button"
+            className="sidebar-toggle"
+            title={sidebarLabel}
+            aria-label={sidebarLabel}
+            aria-expanded={sidebarOpen}
+            aria-controls="review-sidebar"
+            onClick={onToggleSidebar}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+              <path d="M15 4v16" />
+              {sidebarOpen && <path fill="currentColor" stroke="none" d="M15 4h4q2.5 0 2.5 2.5v11Q21.5 20 19 20h-4z" />}
+            </svg>
           </button>
         )}
       </div>

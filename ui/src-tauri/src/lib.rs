@@ -2,7 +2,7 @@ mod installer;
 
 use serde::Deserialize;
 use std::io::{BufRead, Write};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, webview::PageLoadEvent};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LaunchMode {
@@ -108,10 +108,20 @@ pub fn run() {
                 Some(url) => ("review", WebviewUrl::External(url), 1280.0, 820.0),
                 None => ("main", WebviewUrl::default(), 820.0, 680.0),
             };
+            let initial_focus = std::sync::Once::new();
             WebviewWindowBuilder::new(app, label, webview_url)
                 .title("Retake")
                 .inner_size(width, height)
                 .min_inner_size(640.0, 420.0)
+                .on_page_load(move |window, payload| {
+                    // A review launched by an MCP host can start behind it.
+                    // Only activate on first load, never on later reloads.
+                    if review_mode && matches!(payload.event(), PageLoadEvent::Finished) {
+                        initial_focus.call_once(|| {
+                            let _ = window.set_focus();
+                        });
+                    }
+                })
                 .build()?;
 
             if review_mode {

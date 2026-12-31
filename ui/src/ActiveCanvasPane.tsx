@@ -50,11 +50,7 @@ export default function ActiveCanvasPane({
   const locale = useReviewStore((state) => state.locale);
   const zoom = useReviewStore((state) => state.zoom);
   const setZoom = useReviewStore((state) => state.setZoom);
-  const pane = useReviewStore((state) => state.paneSizes[group.key]);
-  const draft = useReviewStore((state) => state.draft);
   const setDraft = useReviewStore((state) => state.setDraft);
-  const comment = useReviewStore((state) => state.comment);
-  const setComment = useReviewStore((state) => state.setComment);
   const active = useReviewStore((state) => state.active);
   const setActive = useReviewStore((state) => state.setActive);
   const drag = useReviewStore((state) => state.drag);
@@ -64,7 +60,13 @@ export default function ActiveCanvasPane({
   const imageRefs = useRef<Record<string, HTMLImageElement | null>>({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const dragRef = useRef<Drag | null>(null);
-  const { snapshot, entries, selected, currentDrag, comparisonSnapshot, imageWidth } = useMemo(
+  const setPane = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) node.inert = isCapturing;
+    },
+    [isCapturing],
+  );
+  const { snapshot, entries, currentDrag, comparisonSnapshot, imageWidth } = useMemo(
     () =>
       derivePanePresentation({
         group,
@@ -72,13 +74,14 @@ export default function ActiveCanvasPane({
         zoom,
         sourceZoom: SOURCE_ZOOM,
         annotations: visibleAnnotations,
-        draft,
         drag,
         comparison,
-        pane,
       }),
-    [comparison, draft, drag, group, groupIndex, pane, visibleAnnotations, zoom],
+    [comparison, drag, group, groupIndex, visibleAnnotations, zoom],
   );
+  const draft = useReviewStore((state) => state.drafts[snapshot.id]);
+  const selected = editable && active === null ? (draft?.selection ?? null) : null;
+  const hasText = Boolean(draft?.comment.trim());
   const sceneEntries = useMemo(
     () =>
       entries.map(({ annotation, index }) => ({
@@ -110,6 +113,11 @@ export default function ActiveCanvasPane({
   const onPointerDown = useCallback(
     (snapshotId: string, event: PointerEvent<HTMLDivElement>) => {
       if (!editable || event.button !== 0) return;
+      if (hasText) {
+        setActive(null);
+        textareaRef.current?.focus();
+        return;
+      }
       const point = imagePoint(snapshotId, event.clientX, event.clientY);
       if (!point) return;
       event.preventDefault();
@@ -124,10 +132,10 @@ export default function ActiveCanvasPane({
       };
       dragRef.current = next;
       setDrag(next);
-      setDraft(null);
+      setDraft(snapshotId, null);
       setActive(null);
     },
-    [editable, imagePoint, setActive, setDraft, setDrag],
+    [editable, hasText, imagePoint, setActive, setDraft, setDrag],
   );
 
   const onPointerMove = useCallback(
@@ -151,10 +159,9 @@ export default function ActiveCanvasPane({
       const selection = selectionFromPoints({ x: current.startX, y: current.startY }, end);
       dragRef.current = null;
       setDrag(null);
-      setDraft({ snapshotId: current.snapshotId, selection });
-      setComment('');
+      setDraft(current.snapshotId, selection);
     },
-    [imagePoint, setComment, setDraft, setDrag],
+    [imagePoint, setDraft, setDrag],
   );
 
   const onPointerCancel = useCallback(() => {
@@ -162,15 +169,18 @@ export default function ActiveCanvasPane({
     setDrag(null);
   }, [setDrag]);
 
+  useEffect(() => {
+    if (!editable && dragRef.current) onPointerCancel();
+  }, [editable, onPointerCancel]);
+
   const addAnnotation = useCallback(() => {
-    if (!draft || !comment.trim()) return;
+    if (!editable || !draft?.comment.trim()) return;
     setAnnotations((current) => [
       ...current,
-      { snapshot_id: draft.snapshotId, selection: draft.selection, comment: comment.trim() },
+      { snapshot_id: snapshot.id, selection: draft.selection, comment: draft.comment.trim() },
     ]);
-    setDraft(null);
-    setComment('');
-  }, [comment, draft, setAnnotations, setComment, setDraft]);
+    setDraft(snapshot.id, null);
+  }, [draft, editable, setAnnotations, setDraft, snapshot.id]);
 
   const onSliderPointer = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
@@ -188,9 +198,11 @@ export default function ActiveCanvasPane({
   );
   const setSceneDraft = useCallback(
     (selection: Annotation['selection'] | null) => {
-      if (editable) setDraft(selection ? { snapshotId: snapshot.id, selection } : null);
+      if (!editable || hasText) return;
+      setActive(null);
+      setDraft(snapshot.id, selection);
     },
-    [editable, setDraft, snapshot.id],
+    [editable, hasText, setActive, setDraft, snapshot.id],
   );
   const activateSceneAnnotation = useCallback(
     (index: number | null) => {
@@ -208,14 +220,31 @@ export default function ActiveCanvasPane({
 
   return (
     <div
+      ref={setPane}
+      data-readonly={!editable}
       className={`canvas-pane ${snapshot.layout === 'document' ? 'document-pane' : ''} ${snapshot.scene_url ? 'scene-pane' : ''} ${isCapturing ? 'capture-pane' : ''}`}
-      data-snapshot-id={group.key}
       data-group-key={group.key}
       data-group-index={groupIndex}
+      onPointerDownCapture={(event) => {
+        if (
+          active !== null &&
+          event.button === 0 &&
+          !(event.target as Element).closest('.pin-group, .scene-pin-group')
+        ) {
+          setActive(null);
+          event.stopPropagation();
+        }
+      }}
     >
       {showingDiff && comparisonSnapshot ? (
         snapshot.scene_url && comparisonSnapshot.scene_url ? (
-          <CodeDiff before={snapshot} after={comparisonSnapshot} token={token} locale={locale} />
+          <CodeDiff
+            key={`${snapshot.id}:${comparisonSnapshot.id}`}
+            before={snapshot}
+            after={comparisonSnapshot}
+            token={token}
+            locale={locale}
+          />
         ) : (
           <ImageDiff
             before={snapshot}
@@ -227,6 +256,7 @@ export default function ActiveCanvasPane({
         )
       ) : snapshot.scene_url ? (
         <CodeScene
+          key={snapshot.id}
           sceneUrl={snapshot.scene_url}
           token={token}
           zoom={zoom}
@@ -236,35 +266,42 @@ export default function ActiveCanvasPane({
           entries={sceneEntries}
           active={active}
           draft={selected}
-          draftEditor={selected ? <CommentEditor textareaRef={textareaRef} onSubmit={addAnnotation} /> : null}
+          draftEditor={
+            selected ? (
+              <CommentEditor snapshotId={snapshot.id} textareaRef={textareaRef} onSubmit={addAnnotation} />
+            ) : null
+          }
           onDraft={setSceneDraft}
           onActivate={activateSceneAnnotation}
-          editable={editable}
+          editable={editable && !hasText}
           registerFocus={registerSceneFocus}
         />
       ) : (
-        <SnapshotCanvas
-          snapshot={snapshot}
-          imageWidth={imageWidth}
-          entries={entries}
-          selected={selected}
-          currentDrag={currentDrag}
-          imageRefs={imageRefs}
-          pinRefs={pinRefs}
-          textareaRef={textareaRef}
-          assetSrc={assetSrc}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerCancel}
-          onActivate={onActivateAnnotation}
-          onAddAnnotation={addAnnotation}
-          onImageLoad={onImageLoad}
-        />
+        <div className="canvas-scroll">
+          <SnapshotCanvas
+            editable={editable}
+            snapshot={snapshot}
+            imageWidth={imageWidth}
+            entries={entries}
+            selected={selected}
+            currentDrag={currentDrag}
+            imageRefs={imageRefs}
+            pinRefs={pinRefs}
+            textareaRef={textareaRef}
+            assetSrc={assetSrc}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerCancel}
+            onActivate={onActivateAnnotation}
+            onAddAnnotation={addAnnotation}
+            onImageLoad={onImageLoad}
+          />
+        </div>
       )}
-      <div className="canvas-caption">
+      <div className="canvas-caption" title={snapshot.label}>
         <span className="caption-dot" />
-        {snapshot.label}
+        <span className="caption-text">{snapshot.label}</span>
       </div>
     </div>
   );

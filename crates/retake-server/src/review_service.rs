@@ -7,7 +7,7 @@ use retake_renderers::{
     AdbRenderer, CodeRenderer, ImageRenderer, MacosWindowRenderer, PdfRenderer, PencilRenderer,
     TextRenderer, VideoRenderer, WebRenderer,
 };
-use retake_store::{ReviewFeedback, ReviewMessage, ReviewRevision, ReviewStore, StoreError};
+use retake_store::{ReviewStore, ReviewView, StoreError};
 use serde_json::json;
 use std::sync::Arc;
 use std::{collections::HashMap, path::Path};
@@ -16,12 +16,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{timeout, Duration};
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReplyOutcome {
-    Pending,
-    Replied(String),
-    Chat,
-}
+pub use retake_store::ReplyOutcome;
 
 fn chat_handoff(review_id: &str) -> ReviewResult {
     ReviewResult {
@@ -36,7 +31,7 @@ pub struct ReviewService {
     store: Arc<ReviewStore>,
     registry: retake_core::RendererRegistry,
     worker_path: Option<String>,
-    review_windows: Mutex<HashMap<String, Child>>,
+    review_windows: Arc<Mutex<HashMap<String, Child>>>,
     capture_timeout: Duration,
 }
 
@@ -58,7 +53,7 @@ impl ReviewService {
             store,
             registry: reg,
             worker_path,
-            review_windows: Mutex::new(HashMap::new()),
+            review_windows: Arc::new(Mutex::new(HashMap::new())),
             capture_timeout: Duration::from_secs(60),
         }
     }
@@ -107,7 +102,7 @@ impl ReviewService {
         let mut lines = BufReader::new(stdout).lines();
         match timeout(Duration::from_secs(20), lines.next_line()).await {
             Ok(Ok(Some(line))) if line == "ready" => {
-                // The worker only writes a single readiness line to stdout.
+                let pid = child.id();
                 if let Some(old) = self
                     .review_windows
                     .lock()
@@ -116,6 +111,31 @@ impl ReviewService {
                 {
                     Self::shutdown_browser_child(old).await;
                 }
+                // Native close (red button / Cmd+W) bypasses the HTTP cancel
+                // action. EOF on the owned child's pipe ends pending waits.
+                // A replacement window or an already-submitted review is safe.
+                let windows = Arc::downgrade(&self.review_windows);
+                let store = Arc::downgrade(&self.store);
+                let id = review_id.to_owned();
+                tokio::spawn(async move {
+                    while let Ok(Some(_)) = lines.next_line().await {}
+                    let Some(windows) = windows.upgrade() else {
+                        return;
+                    };
+                    let child = {
+                        let mut windows = windows.lock().await;
+                        if windows.get(&id).and_then(Child::id) != pid {
+                            return;
+                        }
+                        if let Some(store) = store.upgrade() {
+                            let _ = store.cancel_review(&id);
+                        }
+                        windows.remove(&id)
+                    };
+                    if let Some(mut child) = child {
+                        let _ = child.wait().await;
+                    }
+                });
                 Ok(())
             }
             _ => {
@@ -204,11 +224,15 @@ impl ReviewService {
         &self,
         review_id: &str,
         targets: Vec<Target>,
+        message: Option<&str>,
     ) -> anyhow::Result<i64> {
         self.store.begin_update(review_id)?;
         let result = async {
             let stored_snaps = self.capture_targets(targets).await?;
-            Ok::<_, anyhow::Error>(self.store.append_revision(review_id, stored_snaps)?)
+            Ok::<_, anyhow::Error>(
+                self.store
+                    .append_revision(review_id, stored_snaps, message)?,
+            )
         }
         .await;
         if result.is_err() {
@@ -333,7 +357,7 @@ impl ReviewService {
         timeout_ms: u64,
     ) -> Result<ReplyOutcome, StoreError> {
         let mut updates = self.store.subscribe(review_id)?;
-        let current = self.question_outcome(review_id, message_id)?;
+        let current = self.store.get_message_response(review_id, message_id)?;
         if current != ReplyOutcome::Pending {
             return Ok(current);
         }
@@ -345,7 +369,7 @@ impl ReviewService {
                         .changed()
                         .await
                         .map_err(|_| StoreError::Other("review notifications closed".into()))?;
-                    let current = self.question_outcome(review_id, message_id)?;
+                    let current = self.store.get_message_response(review_id, message_id)?;
                     if current != ReplyOutcome::Pending {
                         return Ok(current);
                     }
@@ -355,23 +379,20 @@ impl ReviewService {
         .await;
         match wait {
             Ok(result) => result,
-            Err(_) => self.question_outcome(review_id, message_id),
+            Err(_) => self.store.get_message_response(review_id, message_id),
         }
     }
 
-    fn question_outcome(
-        &self,
-        review_id: &str,
-        message_id: &str,
-    ) -> Result<ReplyOutcome, StoreError> {
-        let (reply, handed_off) = self.store.get_message_response(review_id, message_id)?;
-        Ok(if let Some(text) = reply {
-            ReplyOutcome::Replied(text)
-        } else if handed_off {
-            ReplyOutcome::Chat
-        } else {
-            ReplyOutcome::Pending
-        })
+    pub fn view(&self, review_id: &str) -> Result<ReviewView, StoreError> {
+        self.store.view(review_id)
+    }
+
+    pub fn mark_delivered(&self, review_id: &str) -> Result<(), StoreError> {
+        self.store.mark_delivered(review_id)
+    }
+
+    pub fn finish_review(&self, review_id: &str, message: Option<&str>) -> Result<(), StoreError> {
+        self.store.finish_review(review_id, message)
     }
 
     pub fn add_message(
@@ -381,10 +402,6 @@ impl ReviewService {
         text: &str,
     ) -> Result<String, StoreError> {
         self.store.add_message(review_id, kind, text)
-    }
-
-    pub fn get_messages(&self, review_id: &str) -> Result<Vec<ReviewMessage>, StoreError> {
-        self.store.list_messages(review_id)
     }
 
     pub fn reply_message(
@@ -452,18 +469,6 @@ impl ReviewService {
         self.store.list_snapshots(review_id)
     }
 
-    pub fn get_revisions(&self, review_id: &str) -> Result<Vec<ReviewRevision>, StoreError> {
-        self.store.list_revisions(review_id)
-    }
-
-    pub fn get_feedback(&self, review_id: &str) -> Result<Vec<ReviewFeedback>, StoreError> {
-        self.store.list_feedback(review_id)
-    }
-
-    pub fn is_updating(&self, review_id: &str) -> Result<bool, StoreError> {
-        self.store.is_updating(review_id)
-    }
-
     pub fn get_asset(&self, review_id: &str, snap_id: &str) -> Result<Vec<u8>, StoreError> {
         self.store.get_asset_bytes(review_id, snap_id)
     }
@@ -491,10 +496,6 @@ impl ReviewService {
 
     pub fn validate_access(&self, review_id: &str, token: &str) -> bool {
         self.store.validate_token(review_id, token).unwrap_or(false)
-    }
-
-    pub fn get_state(&self, review_id: &str) -> Result<ReviewResult, StoreError> {
-        self.store.get_review_state(review_id)
     }
 }
 
@@ -603,6 +604,8 @@ mod tests {
                 },
             )
             .unwrap();
+        assert!(!store.is_updating(&id).unwrap());
+        store.begin_update(&id).unwrap();
         assert!(store.is_updating(&id).unwrap());
 
         ReviewService::new(store.clone(), None)
@@ -612,6 +615,41 @@ mod tests {
         assert!(!store.is_updating(&id).unwrap());
         assert_eq!(store.get_review_state(&id).unwrap().status, "submitted");
         assert_eq!(store.list_feedback(&id).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_finishes_unanswered_questions_only() {
+        let store = Arc::new(ReviewStore::new());
+        let id = store
+            .create_review(None, vec![], store.generate_token())
+            .unwrap();
+        let answered = store.add_message(&id, "question", "Color?").unwrap();
+        store.reply_message(&id, &answered, "Green").unwrap();
+        let question = store.add_message(&id, "question", "Size?").unwrap();
+        let service = ReviewService::new(store.clone(), None);
+        let cancel = async {
+            tokio::task::yield_now().await;
+            service.cancel(&id).unwrap();
+        };
+        let (outcome, ()) = tokio::join!(
+            timeout(
+                Duration::from_secs(1),
+                service.wait_reply(&id, &question, 60_000)
+            ),
+            cancel
+        );
+        assert_eq!(outcome.unwrap().unwrap(), ReplyOutcome::Cancelled);
+        assert_eq!(
+            store.get_message_response(&id, &question).unwrap(),
+            ReplyOutcome::Cancelled
+        );
+        assert_eq!(
+            store.get_reply(&id, &answered).unwrap().as_deref(),
+            Some("Green")
+        );
+        assert!(store.reply_message(&id, &question, "Large").is_err());
+        assert!(store.handoff_message(&id, &question).is_err());
+        assert!(store.add_message(&id, "question", "More?").is_err());
     }
 
     #[tokio::test]

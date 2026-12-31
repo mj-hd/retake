@@ -24,6 +24,7 @@ export interface Annotation {
   snapshot_id: string;
   selection: Selection;
   comment: string;
+  reference?: string;
 }
 
 export interface ReviewMessage {
@@ -37,10 +38,12 @@ export interface ReviewMessage {
 
 export interface ReviewData {
   review_id: string;
+  title?: string;
   status: string;
+  activity?: { waiting: boolean; delivered: boolean; finish_message?: string | null };
   snapshots: Snapshot[];
   annotations?: Annotation[] | null;
-  revisions?: { number: number; created_at: string; snapshots: Snapshot[] }[];
+  revisions?: { number: number; created_at: string; message?: string | null; snapshots: Snapshot[] }[];
   feedback?: { number: number; annotations: Annotation[] }[];
   messages?: ReviewMessage[];
 }

@@ -25,6 +25,7 @@ test('fits, zooms and converts scene coordinates', () => {
 });
 
 test('creates point or rectangle scene selections', () => {
+  assert.deepEqual(sceneSelection({ x: 8, y: 9 }, { x: 8, y: 90 }, true, 2), { kind: 'point', x: 8, y: 9 });
   assert.deepEqual(sceneSelection({ x: 1, y: 2 }, { x: 3, y: 4 }, false, 1), { kind: 'point', x: 3, y: 4 });
   assert.deepEqual(sceneSelection({ x: 8, y: 9 }, { x: 2, y: 3 }, true, 1), {
     kind: 'rect',

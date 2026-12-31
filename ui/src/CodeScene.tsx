@@ -78,17 +78,21 @@ export default function CodeScene({
   useEffect(() => {
     const url = `${sceneUrl}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     setLoadFailed(false);
-    fetch(url)
+    const controller = new AbortController();
+    fetch(url, { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('scene fetch failed'))))
       .then((data: SceneData) => {
+        if (controller.signal.aborted) return;
         autoFitRef.current = !initialView;
         previousSizeRef.current = null;
         setScene(data);
       })
       .catch(() => {
+        if (controller.signal.aborted) return;
         setScene(null);
         setLoadFailed(true);
       });
+    return () => controller.abort();
   }, [sceneUrl, token]);
 
   useEffect(() => {
@@ -252,6 +256,7 @@ export default function CodeScene({
       >
         <CodeSceneCanvas scene={scene} zoom={zoom} pan={pan} viewSize={viewSize} />
         <CodeSceneAnnotations
+          editable={editable}
           entries={entries}
           active={active}
           draft={draft}

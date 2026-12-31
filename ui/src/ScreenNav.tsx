@@ -15,7 +15,7 @@ export default function ScreenNav({ groups, assetSrc, onBeforeChange }: Props) {
   const selectedGroup = useReviewStore((state) => state.selectedGroup);
   const setSelectedGroup = useReviewStore((state) => state.setSelectedGroup);
   const setDiffMode = useReviewStore((state) => state.setDiffMode);
-  const setDraft = useReviewStore((state) => state.setDraft);
+  const drafts = useReviewStore((state) => state.drafts);
   const setActive = useReviewStore((state) => state.setActive);
   const activeGroup = activeGroupIndex(selectedGroup, groups.length);
   const t = messages[locale];
@@ -24,10 +24,9 @@ export default function ScreenNav({ groups, assetSrc, onBeforeChange }: Props) {
       onBeforeChange();
       setSelectedGroup(index);
       setDiffMode('off');
-      setDraft(null);
       setActive(null);
     },
-    [onBeforeChange, setActive, setDiffMode, setDraft, setSelectedGroup],
+    [onBeforeChange, setActive, setDiffMode, setSelectedGroup],
   );
 
   if (groups.length <= 1) return null;
@@ -45,6 +44,7 @@ export default function ScreenNav({ groups, assetSrc, onBeforeChange }: Props) {
           >
             <img src={assetSrc(preview)} alt="" loading="lazy" />
             <span>{preview.label}</span>
+            {levels.some(({ id }) => drafts[id]?.comment.trim()) && <small>{t.draft}</small>}
           </button>
         );
       })}

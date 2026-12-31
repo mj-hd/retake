@@ -5,6 +5,8 @@ export interface Messages {
   review: string;
   feedback: string;
   submit: string;
+  draft: string;
+  finishDraft: string;
   closeReview: string;
   add: string;
   placeholder: string;
@@ -16,14 +18,29 @@ export interface Messages {
   keyboard: string;
   selection: string;
   pin: string;
-  done: string;
   history: string;
   normal: string;
   compare: string;
   slider: string;
   difference: string;
   closeWindow: string;
-  waiting: string;
+  delivered: string;
+  awaitingAI: string;
+  thinking: string;
+  finished: string;
+  completionTitle: string;
+  closesIn: (seconds: number) => string;
+  viewFeedback: string;
+  completedComments: (count: number) => string;
+  completedScreens: (count: number) => string;
+  completedRevisions: (count: number) => string;
+  recovery: string;
+  quietReview: string;
+  copyComments: string;
+  copyResume: string;
+  copied: string;
+  manualCopy: string;
+  resume: (id: string) => string;
   updating: string;
   latest: string;
   before: string;
@@ -37,7 +54,10 @@ export interface Messages {
   missingReviewId: string;
   zoomOut: string;
   zoomIn: string;
+  actualSize: string;
   fit: string;
+  hideSidebar: string;
+  showSidebar: string;
   changeLanguage: string;
   switchToLightTheme: string;
   switchToDarkTheme: string;
@@ -61,6 +81,8 @@ export const messages: Record<Locale, Messages> = {
     review: 'レビュー',
     feedback: 'コメント',
     submit: '送信',
+    draft: '下書き',
+    finishDraft: '下書きをコメントに追加するか、破棄してから送信してください',
     closeReview: '閉じる',
     add: 'コメントを追加',
     placeholder: 'ここにコメントを入力…',
@@ -72,14 +94,30 @@ export const messages: Record<Locale, Messages> = {
     status: { loading: '読み込み中', updating: '更新中', ready: '編集中', submitting: '送信中', submitted: '送信済み' },
     keyboard: 'Enter で追加 · Shift + Enter で改行',
     selection: '選択中',
-    done: 'レビューを送信しました',
     history: '変更履歴',
     normal: '通常',
     compare: '左右比較',
     slider: 'スライダー',
     difference: '差分',
     closeWindow: 'ウィンドウを閉じる',
-    waiting: '送信中',
+    delivered: 'AIに送信済み',
+    awaitingAI: 'AIの応答を待っています…',
+    thinking: 'AIが考えています…',
+    finished: 'レビュー完了',
+    completionTitle: 'レビューが完了しました',
+    closesIn: (seconds) => `${seconds}秒後に自動で閉じます`,
+    viewFeedback: 'コメントを見返す',
+    completedComments: (count) => `コメント ${count}件`,
+    completedScreens: (count) => `${count}画面`,
+    completedRevisions: (count) => `${count}バージョン`,
+    recovery: '復旧方法',
+    quietReview: 'AIからの応答がないときは',
+    copyComments: 'コメントをコピー',
+    copyResume: '再開用メッセージをコピー',
+    copied: 'コピーしました',
+    manualCopy: '下のテキストを選択してコピーしてください',
+    resume: (id) =>
+      `Retake のレビューを再開してください。review_id: ${id} で wait_review を呼び、送信済みならコメントを確認してください。`,
     updating: '反映中',
     latest: '最新版',
     before: '選択中',
@@ -93,7 +131,10 @@ export const messages: Record<Locale, Messages> = {
     missingReviewId: 'レビューIDがありません',
     zoomOut: '縮小',
     zoomIn: '拡大',
+    actualSize: '等倍に戻す',
     fit: '全体表示',
+    hideSidebar: 'コメントと変更履歴を隠す',
+    showSidebar: 'コメントと変更履歴を表示',
     changeLanguage: '言語を変更',
     switchToLightTheme: 'ライトテーマに切り替え',
     switchToDarkTheme: 'ダークテーマに切り替え',
@@ -113,6 +154,8 @@ export const messages: Record<Locale, Messages> = {
     review: 'Review',
     feedback: 'Comments',
     submit: 'Submit',
+    draft: 'Draft',
+    finishDraft: 'Add or discard draft comments before submitting',
     closeReview: 'Close',
     add: 'Add comment',
     placeholder: 'Write a comment…',
@@ -130,14 +173,30 @@ export const messages: Record<Locale, Messages> = {
     },
     keyboard: 'Enter to add · Shift + Enter for a new line',
     selection: 'Selected',
-    done: 'Review submitted',
     history: 'Change history',
     normal: 'Normal',
     compare: 'Side by side',
     slider: 'Slider',
     difference: 'Diff',
     closeWindow: 'Close window',
-    waiting: 'Sending',
+    delivered: 'Sent to AI',
+    awaitingAI: 'Waiting for AI…',
+    thinking: 'AI is thinking…',
+    finished: 'Review complete',
+    completionTitle: 'Review complete',
+    closesIn: (seconds) => `Closes in ${seconds} second${seconds === 1 ? '' : 's'}`,
+    viewFeedback: 'View comments',
+    completedComments: (count) => `${count} comment${count === 1 ? '' : 's'}`,
+    completedScreens: (count) => `${count} screen${count === 1 ? '' : 's'}`,
+    completedRevisions: (count) => `${count} revision${count === 1 ? '' : 's'}`,
+    recovery: 'Recovery options',
+    quietReview: 'No response from the AI?',
+    copyComments: 'Copy comments',
+    copyResume: 'Copy resume message',
+    copied: 'Copied',
+    manualCopy: 'Select and copy the text below',
+    resume: (id) =>
+      `Resume the Retake review by calling wait_review with review_id: ${id}. Check any submitted feedback.`,
     updating: 'Updating…',
     latest: 'Latest',
     before: 'Selected',
@@ -151,7 +210,10 @@ export const messages: Record<Locale, Messages> = {
     missingReviewId: 'Missing review ID',
     zoomOut: 'Zoom out',
     zoomIn: 'Zoom in',
+    actualSize: 'Reset to actual size',
     fit: 'Fit',
+    hideSidebar: 'Hide comments and history',
+    showSidebar: 'Show comments and history',
     changeLanguage: 'Change language',
     switchToLightTheme: 'Switch to light theme',
     switchToDarkTheme: 'Switch to dark theme',

@@ -10,18 +10,13 @@ interface ReviewState {
   diffMode: DiffMode;
   sliderPosition: number;
   sidebarTab: SidebarTab;
-  toastVisible: boolean;
-  replyText: string;
-  replying: boolean;
   annotations: Annotation[];
-  draft: { snapshotId: string; selection: Selection } | null;
-  comment: string;
+  drafts: Record<string, { selection: Selection; comment: string }>;
   active: number | null;
   zoom: number;
-  paneSizes: Record<string, { width: number; height: number }>;
+  groupZooms: Record<number, number>;
   drag: Drag | null;
   status: string;
-  error: string;
   setLocale: (locale: Locale) => void;
   setReview: (review: ReviewData | null | ((current: ReviewData | null) => ReviewData | null)) => void;
   setSelectedRevision: (value: number | ((current: number) => number)) => void;
@@ -29,20 +24,15 @@ interface ReviewState {
   setDiffMode: (mode: DiffMode) => void;
   setSliderPosition: (value: number) => void;
   setSidebarTab: (tab: SidebarTab) => void;
-  setToastVisible: (visible: boolean) => void;
-  setReplyText: (value: string) => void;
-  setReplying: (value: boolean) => void;
   setAnnotations: (value: Annotation[] | ((current: Annotation[]) => Annotation[])) => void;
-  setDraft: (value: ReviewState['draft']) => void;
-  setComment: (value: string) => void;
+  removeAnnotation: (index: number) => void;
+  setDraft: (snapshotId: string, selection: Selection | null) => void;
+  setComment: (snapshotId: string, comment: string) => void;
+  clearDrafts: () => void;
   setActive: (value: number | null) => void;
   setZoom: (value: number | ((current: number) => number)) => void;
-  setPaneSizes: (
-    value: ReviewState['paneSizes'] | ((current: ReviewState['paneSizes']) => ReviewState['paneSizes']),
-  ) => void;
   setDrag: (value: Drag | null) => void;
   setStatus: (value: string) => void;
-  setError: (value: string) => void;
 }
 
 const resolve = <T>(value: T | ((current: T) => T), current: T): T =>
@@ -56,35 +46,50 @@ export const useReviewStore = create<ReviewState>((set) => ({
   diffMode: 'off',
   sliderPosition: 50,
   sidebarTab: 'comments',
-  toastVisible: false,
-  replyText: '',
-  replying: false,
   annotations: [],
-  draft: null,
-  comment: '',
+  drafts: {},
   active: null,
   zoom: 1,
-  paneSizes: {},
+  groupZooms: {},
   drag: null,
   status: 'loading',
-  error: '',
   setLocale: (locale) => set({ locale }),
   setReview: (value) => set((state) => ({ review: resolve(value, state.review) })),
   setSelectedRevision: (value) => set((state) => ({ selectedRevision: resolve(value, state.selectedRevision) })),
-  setSelectedGroup: (selectedGroup) => set({ selectedGroup }),
+  setSelectedGroup: (selectedGroup) =>
+    set((state) => {
+      if (selectedGroup === state.selectedGroup) return state;
+      return {
+        selectedGroup,
+        groupZooms: { ...state.groupZooms, [state.selectedGroup]: state.zoom },
+        zoom: state.groupZooms[selectedGroup] ?? 1,
+      };
+    }),
   setDiffMode: (diffMode) => set({ diffMode }),
   setSliderPosition: (sliderPosition) => set({ sliderPosition }),
   setSidebarTab: (sidebarTab) => set({ sidebarTab }),
-  setToastVisible: (toastVisible) => set({ toastVisible }),
-  setReplyText: (replyText) => set({ replyText }),
-  setReplying: (replying) => set({ replying }),
   setAnnotations: (value) => set((state) => ({ annotations: resolve(value, state.annotations) })),
-  setDraft: (draft) => set({ draft }),
-  setComment: (comment) => set({ comment }),
+  removeAnnotation: (index) =>
+    set((state) => ({
+      annotations: state.annotations.filter((_, item) => item !== index),
+      active: null,
+    })),
+  setDraft: (id, selection) =>
+    set((state) => {
+      const drafts = { ...state.drafts };
+      if (selection) drafts[id] = { selection, comment: '' };
+      else delete drafts[id];
+      return { drafts };
+    }),
+  setComment: (id, comment) =>
+    set((state) => {
+      const draft = state.drafts[id];
+      if (!draft) return state;
+      return { drafts: { ...state.drafts, [id]: { ...draft, comment } } };
+    }),
+  clearDrafts: () => set({ drafts: {} }),
   setActive: (active) => set({ active }),
   setZoom: (value) => set((state) => ({ zoom: resolve(value, state.zoom) })),
-  setPaneSizes: (value) => set((state) => ({ paneSizes: resolve(value, state.paneSizes) })),
   setDrag: (drag) => set({ drag }),
   setStatus: (status) => set({ status }),
-  setError: (error) => set({ error }),
 }));

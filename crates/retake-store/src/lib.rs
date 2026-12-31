@@ -27,13 +27,16 @@ struct StoreState {
 }
 
 struct ReviewRecord {
-    _title: Option<String>,
+    title: Option<String>,
     state: ReviewState,
     result: Option<ReviewResult>,
     token_hash: Vec<u8>,
     revisions: Vec<RevisionRecord>,
     feedback: Vec<ReviewFeedback>,
     updating_at: Option<String>,
+    submitted_at: Option<String>,
+    delivered: bool,
+    finish_message: Option<String>,
     messages: Vec<ReviewMessage>,
     assets: HashMap<String, Vec<u8>>,
     notify: watch::Sender<u64>,
@@ -43,6 +46,15 @@ struct ReviewRecord {
 enum ReviewState {
     Pending,
     Submitted,
+    Finished,
+    Cancelled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    Pending,
+    Replied(String),
+    Chat,
     Cancelled,
 }
 
@@ -50,6 +62,7 @@ enum ReviewState {
 struct RevisionRecord {
     number: i64,
     created_at: String,
+    message: Option<String>,
     snapshots: Vec<StoredSnapshot>,
 }
 
@@ -57,6 +70,8 @@ struct RevisionRecord {
 pub struct ReviewRevision {
     pub number: i64,
     pub created_at: String,
+    /// What the agent changed, shown to the reviewer with this revision.
+    pub message: Option<String>,
     pub snapshots: Vec<StoredSnapshot>,
 }
 
@@ -64,6 +79,22 @@ pub struct ReviewRevision {
 pub struct ReviewFeedback {
     pub number: i64,
     pub annotations: Vec<Annotation>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReviewActivity {
+    pub waiting: bool,
+    pub delivered: bool,
+    pub finish_message: Option<String>,
+}
+
+pub struct ReviewView {
+    pub title: Option<String>,
+    pub result: ReviewResult,
+    pub activity: ReviewActivity,
+    pub revisions: Vec<ReviewRevision>,
+    pub feedback: Vec<ReviewFeedback>,
+    pub messages: Vec<ReviewMessage>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -123,17 +154,21 @@ impl ReviewStore {
         let created_at = Timestamp::now().to_string();
         let (notify, _) = watch::channel(0);
         let review = ReviewRecord {
-            _title: title,
+            title,
             state: ReviewState::Pending,
             result: None,
             token_hash: Self::hash_token(&token),
             revisions: vec![RevisionRecord {
                 number: 1,
                 created_at,
+                message: None,
                 snapshots: stored,
             }],
             feedback: vec![],
             updating_at: None,
+            submitted_at: None,
+            delivered: false,
+            finish_message: None,
             messages: vec![],
             assets,
             notify,
@@ -150,12 +185,14 @@ impl ReviewStore {
 
     fn review_result(review_id: &str, review: &ReviewRecord) -> ReviewResult {
         match review.state {
-            ReviewState::Submitted => review.result.clone().unwrap_or(ReviewResult {
-                status: "submitted".into(),
-                review_id: review_id.into(),
-                annotations: None,
-                generation: None,
-            }),
+            ReviewState::Submitted | ReviewState::Finished => {
+                review.result.clone().unwrap_or(ReviewResult {
+                    status: "submitted".into(),
+                    review_id: review_id.into(),
+                    annotations: None,
+                    generation: None,
+                })
+            }
             ReviewState::Pending => ReviewResult {
                 status: "pending".into(),
                 review_id: review_id.into(),
@@ -193,6 +230,7 @@ impl ReviewStore {
                 generation: Some(generation),
             };
             review.state = ReviewState::Submitted;
+            review.submitted_at = Some(Timestamp::now().to_string());
             review.result = Some(result.clone());
             let revision = review
                 .revisions
@@ -203,11 +241,73 @@ impl ReviewStore {
                 number: revision,
                 annotations,
             });
-            review.updating_at = Some(Timestamp::now().to_string());
+            // Submitting feedback does not imply that another capture will follow.
+            review.delivered = false;
             Self::notify(review);
             result
         };
         Ok(result)
+    }
+
+    // A single poll must never combine the status of one revision with the
+    // snapshots of another, especially when capture finishes during a poll.
+    pub fn view(&self, review_id: &str) -> Result<ReviewView, StoreError> {
+        let state = self.state.lock();
+        let review = state.reviews.get(review_id).ok_or(StoreError::NotFound)?;
+        let mut result = Self::review_result(review_id, review);
+        if review.updating_at.is_some() {
+            result.status = "updating".into();
+        }
+        let activity = ReviewActivity {
+            waiting: review.notify.receiver_count() > 0,
+            delivered: review.delivered,
+            finish_message: review.finish_message.clone(),
+        };
+        Ok(ReviewView {
+            title: review.title.clone(),
+            result,
+            activity,
+            revisions: Self::revisions(review),
+            feedback: review.feedback.clone(),
+            messages: review.messages.clone(),
+        })
+    }
+
+    // Called only for a submitted wait_review result, never for a UI poll.
+    pub fn mark_delivered(&self, review_id: &str) -> Result<(), StoreError> {
+        let mut state = self.state.lock();
+        let review = state
+            .reviews
+            .get_mut(review_id)
+            .ok_or(StoreError::NotFound)?;
+        if review.state == ReviewState::Submitted {
+            review.delivered = true;
+        }
+        Ok(())
+    }
+
+    pub fn finish_review(&self, review_id: &str, message: Option<&str>) -> Result<(), StoreError> {
+        let mut state = self.state.lock();
+        let review = state
+            .reviews
+            .get_mut(review_id)
+            .ok_or(StoreError::NotFound)?;
+        if review.state == ReviewState::Finished {
+            return Ok(());
+        }
+        let message = message.map(str::trim).filter(|s| !s.is_empty());
+        if review.state != ReviewState::Submitted
+            || review.updating_at.is_some()
+            || message.is_some_and(|s| s.chars().count() > 2000)
+        {
+            return Err(StoreError::InvalidState);
+        }
+        let result = review.result.as_mut().ok_or(StoreError::InvalidState)?;
+        result.status = "finished".into();
+        review.state = ReviewState::Finished;
+        review.finish_message = message.map(str::to_owned);
+        Self::notify(review);
+        Ok(())
     }
 
     pub fn cancel_review(&self, review_id: &str) -> Result<ReviewResult, StoreError> {
@@ -248,26 +348,39 @@ impl ReviewStore {
     pub fn list_revisions(&self, review_id: &str) -> Result<Vec<ReviewRevision>, StoreError> {
         let state = self.state.lock();
         let review = state.reviews.get(review_id).ok_or(StoreError::NotFound)?;
+        Ok(Self::revisions(review))
+    }
+
+    fn revisions(review: &ReviewRecord) -> Vec<ReviewRevision> {
         let mut revisions = review
             .revisions
             .iter()
             .map(|revision| ReviewRevision {
                 number: revision.number,
                 created_at: revision.created_at.clone(),
+                message: revision.message.clone(),
                 snapshots: revision.snapshots.clone(),
             })
             .collect::<Vec<_>>();
-        if let Some(created_at) = &review.updating_at {
+        // An update capture and a fresh submission both reserve the next
+        // revision as an empty provisional frame until real snapshots land.
+        let provisional_at = review.updating_at.as_ref().or_else(|| {
+            (review.state == ReviewState::Submitted)
+                .then_some(review.submitted_at.as_ref())
+                .flatten()
+        });
+        if let Some(created_at) = provisional_at {
             revisions.push(ReviewRevision {
                 number: revisions
                     .last()
                     .map(|revision| revision.number + 1)
                     .unwrap_or(1),
                 created_at: created_at.clone(),
+                message: None,
                 snapshots: vec![],
             });
         }
-        Ok(revisions)
+        revisions
     }
 
     pub fn list_feedback(&self, review_id: &str) -> Result<Vec<ReviewFeedback>, StoreError> {
@@ -332,6 +445,9 @@ impl ReviewStore {
             .reviews
             .get_mut(review_id)
             .ok_or(StoreError::NotFound)?;
+        if matches!(review.state, ReviewState::Cancelled | ReviewState::Finished) {
+            return Err(StoreError::InvalidState);
+        }
         let id = uuid::Uuid::new_v4().to_string();
         review.messages.push(ReviewMessage {
             id: id.clone(),
@@ -355,14 +471,17 @@ impl ReviewStore {
         review_id: &str,
         message_id: &str,
     ) -> Result<Option<String>, StoreError> {
-        Ok(self.get_message_response(review_id, message_id)?.0)
+        Ok(match self.get_message_response(review_id, message_id)? {
+            ReplyOutcome::Replied(text) => Some(text),
+            _ => None,
+        })
     }
 
     pub fn get_message_response(
         &self,
         review_id: &str,
         message_id: &str,
-    ) -> Result<(Option<String>, bool), StoreError> {
+    ) -> Result<ReplyOutcome, StoreError> {
         let state = self.state.lock();
         let review = state.reviews.get(review_id).ok_or(StoreError::NotFound)?;
         let message = review
@@ -370,7 +489,16 @@ impl ReviewStore {
             .iter()
             .find(|message| message.id == message_id && message.kind == "question")
             .ok_or(StoreError::NotFound)?;
-        Ok((message.reply.clone(), message.handed_off_at.is_some()))
+        // Cancellation ends unanswered questions, not replies already delivered.
+        Ok(if let Some(reply) = &message.reply {
+            ReplyOutcome::Replied(reply.clone())
+        } else if message.handed_off_at.is_some() {
+            ReplyOutcome::Chat
+        } else if matches!(review.state, ReviewState::Cancelled | ReviewState::Finished) {
+            ReplyOutcome::Cancelled
+        } else {
+            ReplyOutcome::Pending
+        })
     }
 
     pub fn has_chat_handoff(&self, review_id: &str) -> Result<bool, StoreError> {
@@ -401,7 +529,10 @@ impl ReviewStore {
                 .iter_mut()
                 .find(|message| message.id == message_id && message.kind == "question")
                 .ok_or(StoreError::InvalidState)?;
-            if message.reply.is_some() || message.handed_off_at.is_some() {
+            if matches!(review.state, ReviewState::Cancelled | ReviewState::Finished)
+                || message.reply.is_some()
+                || message.handed_off_at.is_some()
+            {
                 return Err(StoreError::InvalidState);
             }
             message.handed_off_at = Some(Timestamp::now().to_string());
@@ -430,7 +561,10 @@ impl ReviewStore {
                 .iter_mut()
                 .find(|message| message.id == message_id && message.kind == "question")
                 .ok_or(StoreError::InvalidState)?;
-            if message.reply.is_some() || message.handed_off_at.is_some() {
+            if matches!(review.state, ReviewState::Cancelled | ReviewState::Finished)
+                || message.reply.is_some()
+                || message.handed_off_at.is_some()
+            {
                 return Err(StoreError::InvalidState);
             }
             message.reply = Some(text.trim().into());
@@ -443,6 +577,7 @@ impl ReviewStore {
         &self,
         review_id: &str,
         snapshots: Vec<(StoredSnapshot, Vec<u8>)>,
+        message: Option<&str>,
     ) -> Result<i64, StoreError> {
         let mut state = self.state.lock();
         let review = state
@@ -481,11 +616,14 @@ impl ReviewStore {
         review.revisions.push(RevisionRecord {
             number,
             created_at: Timestamp::now().to_string(),
+            message: message.map(str::to_owned),
             snapshots: stored,
         });
         review.state = ReviewState::Pending;
+        review.delivered = false;
         review.result = None;
         review.updating_at = None;
+        review.submitted_at = None;
         Self::notify(review);
         Ok(number)
     }
@@ -561,21 +699,36 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            store.append_revision(&id, vec![(snapshot("new", "image"), b"after".to_vec())]),
+            store.append_revision(
+                &id,
+                vec![(snapshot("new", "image"), b"after".to_vec())],
+                None
+            ),
             Err(StoreError::InvalidState)
         ));
         store.submit_review(&id, vec![], generation()).unwrap();
+        assert!(!store.is_updating(&id).unwrap());
+        // Submitting immediately opens an empty provisional revision whose
+        // place the next real revision takes.
+        let submitted = store.list_revisions(&id).unwrap();
+        assert_eq!(submitted.len(), 2);
+        assert!(submitted[1].snapshots.is_empty());
+        store.begin_update(&id).unwrap();
         let provisional = store.list_revisions(&id).unwrap();
         assert_eq!(provisional.len(), 2);
         assert!(provisional[1].snapshots.is_empty());
         assert!(store.is_updating(&id).unwrap());
         assert!(matches!(
-            store.append_revision(&id, vec![(snapshot("wrong", "code"), vec![])]),
+            store.append_revision(&id, vec![(snapshot("wrong", "code"), vec![])], None),
             Err(StoreError::InvalidState)
         ));
         assert_eq!(
             store
-                .append_revision(&id, vec![(snapshot("new", "image"), b"after".to_vec())])
+                .append_revision(
+                    &id,
+                    vec![(snapshot("new", "image"), b"after".to_vec())],
+                    Some("Moved the title")
+                )
                 .unwrap(),
             2
         );
@@ -586,11 +739,17 @@ mod tests {
         assert_eq!(store.list_feedback(&id).unwrap().len(), 2);
         assert_eq!(
             store
-                .append_revision(&id, vec![(snapshot("third", "image"), b"latest".to_vec())])
+                .append_revision(
+                    &id,
+                    vec![(snapshot("third", "image"), b"latest".to_vec())],
+                    None
+                )
                 .unwrap(),
             3
         );
         let revisions = store.list_revisions(&id).unwrap();
+        assert_eq!(revisions[1].message.as_deref(), Some("Moved the title"));
+        assert!(revisions[0].message.is_none() && revisions[2].message.is_none());
         assert_eq!(
             revisions
                 .iter()
@@ -603,6 +762,37 @@ mod tests {
         assert_eq!(store.get_asset_bytes(&id, "old").unwrap(), b"before");
         assert_eq!(store.get_asset_bytes(&id, "new").unwrap(), b"after");
         assert_eq!(store.get_asset_bytes(&id, "third").unwrap(), b"latest");
+    }
+
+    #[test]
+    fn finish_is_terminal_preserves_feedback_and_stops_questions() {
+        let store = ReviewStore::new();
+        let id = store
+            .create_review(None, vec![], store.generate_token())
+            .unwrap();
+        assert!(store.finish_review(&id, None).is_err());
+        let question = store.add_message(&id, "question", "Which?").unwrap();
+        store.submit_review(&id, vec![], generation()).unwrap();
+        assert!(!store.view(&id).unwrap().activity.delivered);
+        store.mark_delivered(&id).unwrap();
+        assert!(store.view(&id).unwrap().activity.delivered);
+        store.begin_update(&id).unwrap();
+        assert!(store.finish_review(&id, None).is_err());
+        store.abort_update(&id).unwrap();
+        store.finish_review(&id, Some("Done")).unwrap();
+        store.finish_review(&id, None).unwrap();
+        assert_eq!(
+            store.view(&id).unwrap().activity.finish_message.as_deref(),
+            Some("Done")
+        );
+        assert_eq!(store.get_review_state(&id).unwrap().status, "finished");
+        assert_eq!(store.list_feedback(&id).unwrap().len(), 1);
+        assert_eq!(
+            store.get_message_response(&id, &question).unwrap(),
+            ReplyOutcome::Cancelled
+        );
+        assert!(store.begin_update(&id).is_err());
+        assert!(store.add_message(&id, "progress", "later").is_err());
     }
 
     #[test]
@@ -672,7 +862,7 @@ mod tests {
         assert!(!second_events.has_changed().unwrap());
         first_events.borrow_and_update();
         store
-            .append_revision(&first, vec![(snapshot("next", "image"), vec![3])])
+            .append_revision(&first, vec![(snapshot("next", "image"), vec![3])], None)
             .unwrap();
         assert!(first_events.has_changed().unwrap());
 

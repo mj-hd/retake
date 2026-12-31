@@ -1,12 +1,13 @@
-import { useCallback } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { MutableRefObject, PointerEvent, RefObject } from 'react';
 import CommentEditor from './CommentEditor.tsx';
-import { percentageRect, rectFromPoints, selectionPlacement } from './geometry.ts';
-import { messages } from './i18n.ts';
+import CommentPin, { usePinPreview } from './CommentPin.tsx';
+import { percentageRect, popoverOffset, rectFromPoints, selectionPlacement } from './geometry.ts';
 import { useReviewStore } from './reviewStore.ts';
 import type { Annotation, Drag, Selection, Snapshot } from './types.ts';
 
 interface Props {
+  editable: boolean;
   snapshot: Snapshot;
   imageWidth: number;
   entries: { annotation: Annotation; index: number }[];
@@ -26,6 +27,7 @@ interface Props {
 }
 
 export default function SnapshotCanvas({
+  editable,
   snapshot,
   imageWidth,
   entries,
@@ -43,23 +45,48 @@ export default function SnapshotCanvas({
   onAddAnnotation,
   onImageLoad,
 }: Props) {
-  const locale = useReviewStore((state) => state.locale);
   const active = useReviewStore((state) => state.active);
-  const setActive = useReviewStore((state) => state.setActive);
-  const zoom = useReviewStore((state) => state.zoom);
-  const t = messages[locale];
+  const preview = usePinPreview(active, !!selected || !!currentDrag);
   const size = { width: snapshot.width, height: snapshot.height };
+  const stageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const viewport = stage?.parentElement;
+    const popup = stage?.querySelector<HTMLElement>('.comment-editor, .pin-popover');
+    const anchor = popup?.parentElement;
+    if (!viewport || !popup || !anchor) return;
+    const position = () => {
+      const frame = viewport.getBoundingClientRect();
+      const bounds = anchor.getBoundingClientRect();
+      const pin = { x: bounds.left - frame.left, y: bounds.top - frame.top };
+      const visible = { width: viewport.clientWidth, height: viewport.clientHeight };
+      if (pin.x < 0 || pin.y < 0 || pin.x > visible.width || pin.y > visible.height) return;
+      popup.style.maxWidth = `${visible.width - 16}px`;
+      popup.style.maxHeight = `${visible.height - 16}px`;
+      const offset = popoverOffset(pin, popup.getBoundingClientRect(), visible);
+      popup.style.left = `${offset.left}px`;
+      popup.style.top = `${offset.top}px`;
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(viewport);
+    observer.observe(popup);
+    viewport.addEventListener('scroll', position);
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', position);
+    };
+  }, [selected, preview.visible, imageWidth, snapshot.id]);
   const startSelection = useCallback(
     (event: PointerEvent<HTMLDivElement>) => onPointerDown(snapshot.id, event),
     [onPointerDown, snapshot.id],
   );
-  const stopPointerPropagation = useCallback((event: PointerEvent) => event.stopPropagation(), []);
-  const closeActive = useCallback(() => setActive(null), [setActive]);
 
   return (
     <div
+      ref={stageRef}
       className="canvas-stage"
-      style={{ zoom, width: imageWidth }}
+      style={{ width: imageWidth }}
       onPointerDown={startSelection}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -71,13 +98,15 @@ export default function SnapshotCanvas({
         }}
         draggable={false}
         src={assetSrc(snapshot)}
+        width={snapshot.width}
+        height={snapshot.height}
         alt={snapshot.label}
         onLoad={onImageLoad}
       />
       <div className="stage-overlay">
         {entries.map(({ annotation, index }) => {
           const selection = annotation.selection;
-          const placement = selectionPlacement(selection, size);
+          const placement = selectionPlacement(selection);
           return (
             <div key={index}>
               {selection.kind === 'rect' && (
@@ -94,36 +123,21 @@ export default function SnapshotCanvas({
                   )}
                 />
               )}
-              <div
-                className={`pin-group ${placement.edgeRight ? 'edge-right' : ''} ${placement.edgeBottom ? 'edge-bottom' : ''}`}
+              <CommentPin
+                index={index}
+                comment={annotation.comment}
+                active={active}
+                preview={preview}
+                editable={editable}
+                onActivate={onActivate}
+                pinRef={(element) => {
+                  pinRefs.current[index] = element;
+                }}
                 style={{
                   left: `${(placement.x / snapshot.width) * 100}%`,
                   top: `${(placement.y / snapshot.height) * 100}%`,
                 }}
-                onPointerDown={stopPointerPropagation}
-              >
-                <button
-                  ref={(element) => {
-                    pinRefs.current[index] = element;
-                  }}
-                  className={`pin ${active === index ? 'pin-active' : ''}`}
-                  onClick={() => onActivate(index)}
-                  aria-label={t.pinLabel(index + 1, annotation.comment)}
-                >
-                  {index + 1}
-                </button>
-                {active === index && (
-                  <div className="pin-popover">
-                    <span className="popover-top">
-                      <span className="popover-index">#{index + 1}</span>
-                      <button className="icon-button" onClick={closeActive} aria-label={t.close}>
-                        ×
-                      </button>
-                    </span>
-                    <p>{annotation.comment}</p>
-                  </div>
-                )}
-              </div>
+              />
             </div>
           );
         })}
@@ -138,7 +152,7 @@ export default function SnapshotCanvas({
         )}
         {selected &&
           (() => {
-            const placement = selectionPlacement(selected, size);
+            const placement = selectionPlacement(selected);
             return (
               <>
                 {selected.kind === 'rect' && (
@@ -156,14 +170,14 @@ export default function SnapshotCanvas({
                   />
                 )}
                 <div
-                  className={`draft-anchor ${placement.edgeRight ? 'edge-right' : ''} ${placement.edgeBottom ? 'edge-bottom' : ''}`}
+                  className="draft-anchor"
                   style={{
                     left: `${(placement.x / snapshot.width) * 100}%`,
                     top: `${(placement.y / snapshot.height) * 100}%`,
                   }}
                 >
                   <span className="draft-pin" aria-hidden="true" />
-                  <CommentEditor textareaRef={textareaRef} onSubmit={onAddAnnotation} />
+                  <CommentEditor snapshotId={snapshot.id} textareaRef={textareaRef} onSubmit={onAddAnnotation} />
                 </div>
               </>
             );

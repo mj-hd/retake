@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ActiveCanvasPane from './ActiveCanvasPane.tsx';
 import type { SceneView } from './CodeScene.tsx';
 import Topbar from './Topbar.tsx';
 import DiffTabs from './DiffTabs.tsx';
 import ReviewCommunication from './ReviewCommunication.tsx';
+import ReviewComplete from './ReviewComplete.tsx';
+import { RecoveryNotice, useReviewActivity } from './ReviewStatus.tsx';
 import ReviewSidebar from './ReviewSidebar.tsx';
 import ScreenNav from './ScreenNav.tsx';
 import { formatDateTime, messages } from './i18n.ts';
 import { useReviewStore } from './reviewStore.ts';
-import { cancelReview, fetchReview, submitReview, validateReviewToken } from './reviewApi.ts';
+import { cancelReview, closeReviewWindow, fetchReview, submitReview, validateReviewToken } from './reviewApi.ts';
 import { useCanvasView } from './useCanvasView.ts';
 import {
   activeGroupIndex,
@@ -16,7 +18,6 @@ import {
   filterAnnotationsForSnapshots,
   groupSnapshots,
   isLatestRevisionComplete,
-  mergePendingRevision,
   selectionCenter,
   snapshotGroupIndex,
   supportedDiffModes,
@@ -24,38 +25,63 @@ import {
 import { clampZoom } from './geometry.ts';
 import type { Annotation, Snapshot } from './types.ts';
 
+const narrowWorkspace = window.matchMedia('(max-width: 820px)');
+const launchParams = new URLSearchParams(location.hash.slice(1));
+type SidebarMode = 'closed' | 'docked' | 'overlay';
+const initialSidebar = (): SidebarMode => (narrowWorkspace.matches ? 'closed' : 'docked');
+
 export default function App() {
+  const [sidebar, setSidebar] = useState<SidebarMode>(initialSidebar);
+  const sidebarOpen = sidebar !== 'closed';
+  useEffect(() => {
+    const resize = () => setSidebar(initialSidebar());
+    const dismiss = (event: KeyboardEvent) => {
+      if (narrowWorkspace.matches && event.key === 'Escape' && !event.isComposing) setSidebar('closed');
+    };
+    narrowWorkspace.addEventListener('change', resize);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      narrowWorkspace.removeEventListener('change', resize);
+      document.removeEventListener('keydown', dismiss);
+    };
+  }, []);
+  const closeNarrowSidebar = useCallback(() => {
+    if (narrowWorkspace.matches) setSidebar('closed');
+  }, []);
   const locale = useReviewStore((state) => state.locale);
   const review = useReviewStore((state) => state.review);
   const selectedRevision = useReviewStore((state) => state.selectedRevision);
   const selectedGroup = useReviewStore((state) => state.selectedGroup);
   const diffMode = useReviewStore((state) => state.diffMode);
-  const toastVisible = useReviewStore((state) => state.toastVisible);
   const annotations = useReviewStore((state) => state.annotations);
   const active = useReviewStore((state) => state.active);
   const status = useReviewStore((state) => state.status);
-  const error = useReviewStore((state) => state.error);
+  const [viewingFeedback, setViewingFeedback] = useState(false);
+  const [autoClose, setAutoClose] = useState(launchParams.get('owned') === '1');
+  const showCompletion = status === 'finished' && !viewingFeedback;
+  const [pollError, setPollError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const error = actionError || pollError;
+  const { quiet, awaitingAI } = useReviewActivity(review, status, error);
   const setReview = useReviewStore((state) => state.setReview);
   const setSelectedRevision = useReviewStore((state) => state.setSelectedRevision);
   const setSelectedGroup = useReviewStore((state) => state.setSelectedGroup);
   const setDiffMode = useReviewStore((state) => state.setDiffMode);
   const setSidebarTab = useReviewStore((state) => state.setSidebarTab);
-  const setToastVisible = useReviewStore((state) => state.setToastVisible);
   const setAnnotations = useReviewStore((state) => state.setAnnotations);
-  const setDraft = useReviewStore((state) => state.setDraft);
+  const clearDrafts = useReviewStore((state) => state.clearDrafts);
+  const hasDraft = useReviewStore((state) => Object.values(state.drafts).some((draft) => draft.comment.trim()));
   const setActive = useReviewStore((state) => state.setActive);
   const setZoom = useReviewStore((state) => state.setZoom);
   const setStatus = useReviewStore((state) => state.setStatus);
-  const setError = useReviewStore((state) => state.setError);
   const t = messages[locale];
   const sceneViews = useRef<Record<string, SceneView>>({});
   const latestRevisionRef = useRef(1);
-  const pendingRevisionRef = useRef<number | null>(null);
   const reviewLoadedRef = useRef(false);
   const captureAnnotationsRef = useRef<Annotation[]>([]);
   const pinRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const sceneFocus = useRef<Record<string, (x: number, y: number) => void>>({});
-  const tokenRef = useRef(new URLSearchParams(location.hash.slice(1)).get('token'));
+  const tokenRef = useRef(launchParams.get('token'));
 
   const {
     displayedSnapshots,
@@ -85,63 +111,73 @@ export default function App() {
   const activeSnapshot = activeSnapshotGroup?.levels[0];
   const availableDiffModes = supportedDiffModes(activeSnapshot);
   const showingDiff = canCompare && diffMode !== 'off' && availableDiffModes.includes(diffMode);
+  // The provisional revision carries the loading display. Until the server
+  // accepts a submission, the revision being sent shows it instead.
+  const loading = isCapturing || status === 'submitting';
   const selectedRevisionData = review?.revisions?.find((revision) => revision.number === selectedRevision);
   const revisionLabel = selectedRevisionData ? formatDateTime(selectedRevisionData.created_at, locale) : '';
-  const { canvasRef, gridRef, restoringView, rememberCanvasView, beginViewTransition, finishViewTransition } =
-    useCanvasView({
-      selectedRevision,
-      activeGroup,
-      isCapturing,
-      groupsKey: groups.flatMap((group) => group.levels.map((snapshot) => snapshot.id)).join(':'),
-    });
+  const {
+    canvasRef,
+    gridRef,
+    restoringView,
+    rememberCanvasView,
+    beginViewTransition,
+    finishViewTransition,
+    fitSnapshot,
+  } = useCanvasView({
+    selectedRevision,
+    activeGroup,
+    isCapturing,
+    groupsKey: showCompletion ? '' : groups.flatMap((group) => group.levels.map((snapshot) => snapshot.id)).join(':'),
+  });
 
   useEffect(() => {
     const rid = location.pathname.split('/').filter(Boolean).pop();
     if (!rid) {
-      setError(t.missingReviewId);
+      setPollError(t.missingReviewId);
       return;
     }
     const token = tokenRef.current;
-    const refresh = () =>
-      fetchReview(rid, token)
+    const controller = new AbortController();
+    const refresh = () => {
+      const { review, status } = useReviewStore.getState();
+      if (status === 'submitting' || status === 'cancelled' || status === 'finished') return;
+      // A later poll, reply, or submission may have committed newer state.
+      const isCurrent = () => {
+        const current = useReviewStore.getState();
+        return !controller.signal.aborted && current.review === review && current.status === status;
+      };
+      return fetchReview(rid, token, controller.signal)
         .then((data) => {
+          if (!isCurrent()) return;
+          setPollError('');
           const latest = data.revisions?.[data.revisions.length - 1]?.number ?? 1;
           const previousLatest = latestRevisionRef.current;
           const firstLoad = !reviewLoadedRef.current;
-          const pendingRevision = pendingRevisionRef.current;
           const revisionComplete = isLatestRevisionComplete(data);
-          const revisionArrived = pendingRevision !== null && latest >= pendingRevision && revisionComplete;
-          const waitingForRevision = pendingRevision !== null && !revisionArrived;
           const hasNewRevision = !firstLoad && latest > previousLatest && revisionComplete;
-          if (hasNewRevision && !revisionArrived) beginViewTransition();
+          if (hasNewRevision) beginViewTransition();
           setSelectedRevision((current) => {
-            if (waitingForRevision) return current;
-            return firstLoad || current === previousLatest || current === pendingRevision ? latest : current;
+            if (firstLoad || current >= latest || current === previousLatest) return latest;
+            return current;
           });
-          if (hasNewRevision || revisionArrived) {
+          if (hasNewRevision) {
             setDiffMode('off');
             setSidebarTab('comments');
             setAnnotations([]);
-            setDraft(null);
+            clearDrafts();
             setActive(null);
           }
-          if (revisionComplete) latestRevisionRef.current = latest;
-          if (revisionArrived) pendingRevisionRef.current = null;
+          const lastIsProvisional = (data.revisions?.[data.revisions.length - 1]?.snapshots.length ?? 1) === 0;
+          latestRevisionRef.current = data.status === 'updating' || lastIsProvisional ? latest - 1 : latest;
           reviewLoadedRef.current = true;
-          if (firstLoad && data.annotations) {
+          if (data.annotations && data.status !== 'pending') {
             setAnnotations(data.annotations);
             captureAnnotationsRef.current = data.annotations;
+            setActionError('');
           }
-          setReview((current) => mergePendingRevision(data, pendingRevisionRef.current, current));
-          setStatus(waitingForRevision ? 'updating' : data.status === 'pending' ? 'ready' : data.status);
-          if (
-            !waitingForRevision &&
-            !firstLoad &&
-            data.status === 'submitted' &&
-            data.annotations &&
-            latest === previousLatest
-          )
-            setAnnotations(data.annotations);
+          setReview(data);
+          setStatus(data.status === 'pending' ? 'ready' : data.status);
           if (token) {
             validateReviewToken(rid, token).then(
               () => history.replaceState(null, '', location.pathname),
@@ -149,20 +185,20 @@ export default function App() {
             );
           }
         })
-        .catch((err) => setError(String(err)));
+        .catch((err) => {
+          if (isCurrent()) setPollError(String(err));
+        });
+    };
     void refresh();
     // Keep questions and revisions live even while the review is still pending.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refresh();
     }, 2500);
-    return () => window.clearInterval(timer);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, []);
-
-  useEffect(() => {
-    if (!toastVisible) return;
-    const timer = window.setTimeout(() => setToastVisible(false), 3000);
-    return () => window.clearTimeout(timer);
-  }, [toastVisible]);
 
   useEffect(() => {
     if (!editable) return;
@@ -177,70 +213,83 @@ export default function App() {
   }, [rememberCanvasView, restoringView]);
 
   const submit = useCallback(async () => {
-    if (!review) return;
+    if (!review || !editable || hasDraft) return;
     const validAnnotations = filterAnnotationsForSnapshots(annotations, displayedSnapshots);
     if (!validAnnotations.length) {
       if (annotations.length) setAnnotations(validAnnotations);
       return;
     }
-    beginViewTransition();
-    captureAnnotationsRef.current = validAnnotations;
+    setActionError('');
     setStatus('submitting');
     try {
-      await submitReview(review.review_id, tokenRef.current, validAnnotations);
-      const nextRevision = latestRevisionRef.current + 1;
-      pendingRevisionRef.current = nextRevision;
-      setReview((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: 'updating',
-              snapshots: [],
-              revisions: [
-                ...(prev.revisions ?? []),
-                { number: nextRevision, created_at: new Date().toISOString(), snapshots: [] },
-              ],
-            }
-          : prev,
-      );
-      setSelectedRevision(nextRevision);
-      setSidebarTab('history');
-      setDiffMode('off');
-      setAnnotations([]);
+      const saved = await submitReview(review.review_id, tokenRef.current, validAnnotations);
+      captureAnnotationsRef.current = saved;
+      // Mirror the server's empty provisional revision so the loading display
+      // does not drop out until the next poll.
+      const revisions = review.revisions ?? [];
+      const provisional = latestRevision + 1;
+      setReview({
+        ...review,
+        status: 'submitted',
+        annotations: saved,
+        activity: review.activity && { ...review.activity, delivered: false },
+        revisions: [...revisions, { number: provisional, created_at: new Date().toISOString(), snapshots: [] }],
+        feedback: [...(review.feedback ?? []), { number: latestRevision, annotations: saved }],
+      });
+      setSelectedRevision(provisional);
+      setAnnotations(saved);
       setActive(null);
-      setStatus('updating');
-      setDraft(null);
-      setToastVisible(true);
+      setStatus('submitted');
+      setPollError('');
+      clearDrafts();
     } catch (err) {
-      setError(String(err));
+      setActionError(String(err));
       setStatus('ready');
     }
   }, [
     annotations,
-    beginViewTransition,
+    clearDrafts,
     displayedSnapshots,
+    editable,
+    hasDraft,
+    latestRevision,
     review,
     setActive,
     setAnnotations,
-    setDiffMode,
-    setDraft,
-    setError,
     setReview,
     setSelectedRevision,
-    setSidebarTab,
     setStatus,
-    setToastVisible,
   ]);
 
   const closeReview = useCallback(async () => {
     if (!review) return;
+    setActionError('');
     try {
       await cancelReview(review.review_id);
+      setPollError('');
       setStatus('cancelled');
     } catch (err) {
-      setError(String(err));
+      setActionError(String(err));
     }
-  }, [review, setError, setStatus]);
+  }, [review, setStatus]);
+
+  const closeWindow = useCallback(() => {
+    if (!review) return;
+    setAutoClose(false);
+    void closeReviewWindow(review.review_id, tokenRef.current).then(
+      () => window.close(),
+      () => window.close(),
+    );
+  }, [review]);
+  const viewFeedback = () => {
+    setAutoClose(false);
+    setActive(null);
+    setSelectedRevision(latestRevision);
+    setDiffMode('off');
+    setSidebarTab('comments');
+    setSidebar(narrowWorkspace.matches ? 'overlay' : 'docked');
+    setViewingFeedback(true);
+  };
 
   const assetSrc = useCallback(
     (snapshot: Snapshot) =>
@@ -252,26 +301,24 @@ export default function App() {
     (index: number) => {
       setSidebarTab('comments');
       setActive(active === index ? null : index);
-      setDraft(null);
       requestAnimationFrame(() =>
         document
           .querySelector(`[data-comment-index="${index}"]`)
           ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
       );
     },
-    [active, setActive, setDraft, setSidebarTab],
+    [active, setActive, setSidebarTab],
   );
 
   const focusAnnotation = useCallback(
     (index: number, annotation: Annotation) => {
-      const target = displayedSnapshots.find((snapshot) => snapshot.id === annotation.snapshot_id);
+      const target = renderedSnapshots.find((snapshot) => snapshot.id === annotation.snapshot_id);
       const { x, y } = selectionCenter(annotation.selection);
       const neededZoom = (target?.zoom_level ?? 0) > 0 ? 1.8 : 1;
-      setZoom((current) => clampZoom(current < neededZoom ? neededZoom : current));
-      const groupIndex = snapshotGroupIndex(displayedSnapshots, target);
+      const groupIndex = snapshotGroupIndex(renderedSnapshots, target);
       if (groupIndex >= 0) setSelectedGroup(groupIndex);
+      setZoom((current) => clampZoom(current < neededZoom ? neededZoom : current));
       setActive(index);
-      setDraft(null);
       if (target?.scene_url) {
         window.setTimeout(() => sceneFocus.current[target.id]?.(x, y), 100);
       } else {
@@ -283,26 +330,54 @@ export default function App() {
         );
       }
     },
-    [displayedSnapshots, setActive, setDraft, setSelectedGroup, setZoom],
+    [renderedSnapshots, setActive, setSelectedGroup, setZoom],
   );
 
   return (
     <div className="app-shell">
-      <Topbar editable={editable} onBeforeZoom={beginViewTransition} onSubmit={submit} onClose={closeReview} />
+      <Topbar
+        showCompletion={showCompletion}
+        awaitingAI={awaitingAI}
+        onCloseWindow={closeWindow}
+        editable={editable}
+        hasDraft={hasDraft}
+        onBeforeZoom={beginViewTransition}
+        onFit={activeSnapshot && !activeSnapshot.scene_url && !showingDiff ? fitSnapshot : undefined}
+        onSubmit={submit}
+        onClose={closeReview}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebar(sidebarOpen ? 'closed' : narrowWorkspace.matches ? 'overlay' : 'docked')}
+      />
 
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
+      <RecoveryNotice error={error} quiet={quiet} />
       {!review ? (
         <main className="loading-state">{t.status.loading}…</main>
+      ) : showCompletion ? (
+        <ReviewComplete review={review} onViewFeedback={viewFeedback} onClose={closeWindow} autoClose={autoClose} />
       ) : (
         <main className="workspace">
           <section className="canvas-area" ref={canvasRef} aria-label={t.review}>
             {revisionLabel && (
               <div className="revision-header">
-                <span>{revisionLabel}</span>
+                <span className="revision-date" title={revisionLabel}>
+                  {revisionLabel}
+                </span>
+                {status === 'finished' ? (
+                  <button className="summary-link" onClick={() => setViewingFeedback(false)}>
+                    ✓ {t.finished} ›
+                  </button>
+                ) : (
+                  selectedRevisionData?.message && (
+                    <span
+                      key={selectedRevision}
+                      className="revision-message"
+                      role="status"
+                      title={selectedRevisionData.message}
+                    >
+                      {selectedRevisionData.message}
+                    </span>
+                  )
+                )}
                 <span className="revision-badge">
                   {selectedRevision === latestRevision ? t.latest : `${selectedRevision} / ${latestRevision}`}
                 </span>
@@ -310,7 +385,7 @@ export default function App() {
             )}
             <ScreenNav groups={navigationGroups} assetSrc={assetSrc} onBeforeChange={beginViewTransition} />
             <div className="canvas-grid" ref={gridRef} onScrollCapture={rememberOnScroll}>
-              <ReviewCommunication isCapturing={isCapturing} token={tokenRef.current} />
+              <ReviewCommunication loading={loading} awaitingAI={awaitingAI} token={tokenRef.current} />
 
               {activeSnapshotGroup && (
                 <ActiveCanvasPane
@@ -320,7 +395,7 @@ export default function App() {
                   comparison={comparison}
                   visibleAnnotations={visibleAnnotations}
                   showingDiff={showingDiff}
-                  isCapturing={isCapturing}
+                  isCapturing={loading}
                   editable={editable}
                   token={tokenRef.current ?? ''}
                   pinRefs={pinRefs}
@@ -331,7 +406,7 @@ export default function App() {
                   onImageLoad={finishViewTransition}
                 />
               )}
-              {isCapturing && (
+              {loading && (
                 <div className="capture-surface-effects" aria-hidden="true">
                   <span className="capture-shimmer" />
                   <span className="capture-border" />
@@ -340,9 +415,17 @@ export default function App() {
             </div>
           </section>
 
+          <div
+            className="sidebar-backdrop"
+            hidden={sidebar !== 'overlay'}
+            aria-hidden="true"
+            onClick={closeNarrowSidebar}
+          />
           <ReviewSidebar
+            open={sidebarOpen}
+            onNavigate={closeNarrowSidebar}
             visibleAnnotations={visibleAnnotations}
-            displayedSnapshots={displayedSnapshots}
+            snapshots={renderedSnapshots}
             latestRevision={latestRevision}
             editable={editable}
             onBeforeViewChange={beginViewTransition}
@@ -350,13 +433,8 @@ export default function App() {
           />
         </main>
       )}
-      {review && (
+      {review && !showCompletion && (
         <DiffTabs canCompare={canCompare} supportedModes={availableDiffModes} onBeforeChange={beginViewTransition} />
-      )}
-      {toastVisible && (
-        <div className="toast" role="status">
-          ✓ {t.done}
-        </div>
       )}
     </div>
   );
