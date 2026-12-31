@@ -47,6 +47,7 @@ Use `type: "markdown"` for a rendered document:
 ```
 
 - Renders headings, lists, code blocks, and other Markdown over the full document; users can scroll and comment.
+- Relative image paths such as `![Chart](./images/chart.svg)` resolve from the Markdown file's directory. Images outside that directory tree are not loaded, even through symlinks.
 - Renders Mermaid code blocks as diagrams.
 - Resolves comments to the corresponding Markdown source line, or to the nearest block when whitespace is selected.
 - Use `type: "text"` instead to review the raw source.
@@ -100,6 +101,7 @@ Use `type: "code"` to analyze a source file with Tree-sitter:
 ```
 
 - A single zoomable **infinite field**: zoom out for file frames, dependencies, symbols, and call edges; zoom in for syntax-highlighted source inside the symbol boxes.
+- Named arrow functions are shown as functions. If no symbols are recognized, the primary file is shown in line-numbered source blocks (up to 8,000 lines). Imported files use relative paths to distinguish identical filenames.
 - Pan with the wheel or Shift-drag. Zoom with Ctrl/Cmd-wheel or the toolbar's − and + controls.
 - Comments resolve to an identifier and line/column when zoomed in, or to a type, function, or dependency when zoomed out.
 - Supported languages: Rust, TypeScript, and JavaScript (requires the worker dependencies installed during setup).

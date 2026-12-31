@@ -18,3 +18,20 @@ pub use pencil_renderer::PencilRenderer;
 pub use text_renderer::TextRenderer;
 pub use video_renderer::VideoRenderer;
 pub use web_renderer::WebRenderer;
+
+#[cfg(test)]
+fn test_snapshot(mapping: serde_json::Value) -> retake_core::StoredSnapshot {
+    retake_core::StoredSnapshot {
+        id: "snapshot".into(),
+        review_id: "review".into(),
+        position: 0,
+        renderer_id: mapping["renderer"].as_str().unwrap_or_default().into(),
+        mapping_version: 1,
+        width: 1280,
+        height: 800,
+        mime_type: "image/png".into(),
+        asset_path: String::new(),
+        source_label: "sample".into(),
+        mapping_json: mapping.to_string(),
+    }
+}

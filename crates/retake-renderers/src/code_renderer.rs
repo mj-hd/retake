@@ -36,6 +36,7 @@ const MAX_LINES: usize = 8000;
 const MAX_SYMBOLS: usize = 120;
 const MAX_IMPORTS: usize = 60;
 const MAX_GROUPS: usize = 6;
+const PRIMARY_BODY: usize = 600;
 const SECONDARY_BODY: usize = 12;
 
 #[derive(Clone, Copy)]
@@ -154,7 +155,10 @@ impl Renderer for CodeRenderer {
         let mut docs = vec![self.load_doc(worker, path, MAX_LINES).await?];
         let local = resolve_local_modules(&docs[0].map, path);
         for neighbor in local.iter().take(MAX_GROUPS) {
-            if let Ok(doc) = self.load_doc(worker, neighbor, 1200).await {
+            if let Ok(mut doc) = self.load_doc(worker, neighbor, 1200).await {
+                // Frames, source text, tokens, identifiers and diffs share this key.
+                // Keep it stable even if another module with the same basename is added.
+                doc.file_name = module_name(path, neighbor);
                 docs.push(doc);
             }
         }
@@ -260,7 +264,7 @@ impl Renderer for CodeRenderer {
             } else {
                 format!("{} / {}", label, group)
             };
-            if y <= code_top {
+            if y < code_top {
                 return Ok(ResolvedReference {
                     description: format!(
                         "{}: {} \"{}\" (lines {}–{})",
@@ -269,7 +273,7 @@ impl Renderer for CodeRenderer {
                     anchor: serde_json::json!({ "kind": "code_symbol", "name": name, "group": group, "range": [start, end] }),
                 });
             }
-            let row = ((y - code_top) / line_h).round() as i64;
+            let row = ((y - code_top) / line_h).floor() as i64;
             let line = (start as i64 + row).clamp(start as i64, end as i64) as u64;
             let id = mapping["identifiers"]
                 .as_array()
@@ -386,7 +390,7 @@ impl CodeRenderer {
     }
 }
 
-/// Unique, human-readable name: `parent/file` for ubiquitous names like
+/// Human-readable name: `parent/file` for ubiquitous names like
 /// `lib.rs`, plain file name otherwise.
 fn display_name(path: &str) -> String {
     let p = Path::new(path);
@@ -400,6 +404,23 @@ fn display_name(path: &str) -> String {
         }
         _ => base,
     }
+}
+
+// Imported modules are addressed relative to the primary file, never by an
+// absolute filesystem path. The "./" prefix distinguishes them from its label.
+fn module_name(primary: &str, module: &str) -> String {
+    let dir = Path::new(primary).parent().unwrap_or(Path::new("."));
+    for (up, base) in dir.ancestors().enumerate() {
+        if let Ok(relative) = Path::new(module).strip_prefix(base) {
+            let prefix = if up == 0 {
+                "./".into()
+            } else {
+                "../".repeat(up)
+            };
+            return format!("{prefix}{}", relative.to_string_lossy());
+        }
+    }
+    display_name(module)
 }
 
 /// Calls between symbols of the primary file, from AST references.
@@ -569,13 +590,10 @@ fn plan(docs: &[DocData]) -> Layout {
 
     let mut sym_meta: Vec<(usize, usize, String, String, String)> = vec![];
     let mut nodes: Vec<SimNode> = vec![];
-    let mut symbols: Vec<serde_json::Value> = primary.map["symbols"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let mut symbols = source_blocks(primary, PRIMARY_BODY);
     symbols.truncate(MAX_SYMBOLS);
     for sym in &symbols {
-        let (start, shown) = body_lines(sym, total_lines, 600);
+        let (start, shown) = body_lines(sym, total_lines, PRIMARY_BODY);
         sym_meta.push((
             start,
             shown,
@@ -892,6 +910,25 @@ fn plan(docs: &[DocData]) -> Layout {
     }
 }
 
+// A script, constants file or top-level expression may not have any named
+// symbols. Keep the source reviewable in bounded, line-numbered blocks.
+fn source_blocks(doc: &DocData, block_size: usize) -> Vec<serde_json::Value> {
+    let symbols = doc.map["symbols"].as_array().cloned().unwrap_or_default();
+    if !symbols.is_empty() {
+        return symbols;
+    }
+    (1..=doc.source.len())
+        .step_by(block_size)
+        .map(|line| {
+            let end = (line + block_size - 1).min(doc.source.len());
+            serde_json::json!({
+                "kind": "source", "name": format!("{}:{line}", doc.file_name),
+                "line": line, "end_line": end,
+            })
+        })
+        .collect()
+}
+
 fn body_lines(sym: &serde_json::Value, total_lines: usize, cap: usize) -> (usize, usize) {
     let start = sym["line"].as_u64().unwrap_or(1).max(1) as usize;
     let end = sym["end_line"]
@@ -912,7 +949,7 @@ fn group_block(doc: &DocData, x: f64, y: f64) -> (FrameBox, Vec<SymbolBox>) {
     let total = doc.source.len().max(1);
     let mut boxes = vec![];
     let mut cy = y + 110.0;
-    let mut symbols = doc.map["symbols"].as_array().cloned().unwrap_or_default();
+    let mut symbols = source_blocks(doc, SECONDARY_BODY);
     symbols.truncate(12);
     for sym in &symbols {
         let (start, shown) = body_lines(sym, total, SECONDARY_BODY);
@@ -1176,6 +1213,81 @@ mod tests {
         let error = renderer.capture(&target).await.unwrap_err().to_string();
         assert!(error.contains("unsupported code file extension .diff"));
         assert!(error.contains("target type \"text\""));
+    }
+
+    #[test]
+    fn identically_named_modules_use_distinct_relative_keys() {
+        let main = "/project/helper.ts";
+        assert_eq!(
+            module_name(main, "/project/sub/helper.ts"),
+            "./sub/helper.ts"
+        );
+        assert_eq!(
+            module_name(main, "/project/other/helper.ts"),
+            "./other/helper.ts"
+        );
+        assert_eq!(
+            module_name(main, "/shared/helper.ts"),
+            "../shared/helper.ts"
+        );
+        assert_ne!(
+            display_name(main),
+            module_name(main, "/project/sub/helper.ts")
+        );
+    }
+
+    #[test]
+    fn files_without_symbols_keep_all_primary_source_lines() {
+        let mut source = doc(serde_json::json!({"symbols": []}), "constants.ts");
+        source.source = vec!["// comment".into(); PRIMARY_BODY + 1];
+        let layout = plan(&[source]);
+        let ranges: Vec<_> = layout
+            .symbols
+            .iter()
+            .map(|s| (s.start_line, s.end_line))
+            .collect();
+        assert_eq!(
+            ranges,
+            [(1, PRIMARY_BODY), (PRIMARY_BODY + 1, PRIMARY_BODY + 1)]
+        );
+    }
+
+    #[test]
+    fn entire_code_row_resolves_to_its_own_identifier() {
+        let snapshot = crate::test_snapshot(serde_json::json!({
+            "renderer": "code", "line_height": LINE_H, "char_width": CHAR_W,
+            "symbols": [{"name": "check", "x": 0, "y": 0, "width": 200, "height": 120,
+                "line": 2, "end_line": 4, "code_top": 33, "code_x": 52, "group": "sample.ts"}],
+            "identifiers": [
+                {"text": "zebra", "line": 2, "column": 0, "group": "sample.ts"},
+                {"text": "panda", "line": 3, "column": 0, "group": "sample.ts"}
+            ]
+        }));
+        let renderer = CodeRenderer::new(None);
+        for fraction in [0.0, 0.5, 0.99] {
+            let hit = renderer
+                .resolve(
+                    &snapshot,
+                    &Selection::Point {
+                        x: 59.0,
+                        y: 33.0 + LINE_H * fraction,
+                    },
+                )
+                .unwrap();
+            assert!(hit.description.contains("\"zebra\" (line 2"));
+        }
+        let hit = renderer
+            .resolve(
+                &snapshot,
+                &Selection::Rect {
+                    x: 52.0,
+                    y: 33.0 + LINE_H,
+                    width: 12.0,
+                    height: LINE_H,
+                },
+            )
+            .unwrap();
+        assert!(hit.description.contains("\"panda\" (line 3"));
     }
 
     #[test]

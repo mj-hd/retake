@@ -52,7 +52,34 @@ function escapeHtml(value) {
   return value.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 }
 
-export function renderMarkdown(source, filename, directory) {
+// Resolve relative images without giving a Markdown document a file:// origin.
+const markdownBase = 'https://retake.invalid/markdown/';
+
+async function serveMarkdownImages(page, directory) {
+  const root = await fs.realpath(directory);
+  await page.route('https://retake.invalid/**', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.resourceType() !== 'image' || !url.href.startsWith(markdownBase)) {
+      return route.abort('blockedbyclient');
+    }
+    try {
+      const relative = decodeURIComponent(url.pathname.slice('/markdown/'.length));
+      const file = await fs.realpath(path.resolve(root, relative));
+      const local = path.relative(root, file);
+      if (local.startsWith(`..${path.sep}`) || path.isAbsolute(local) ||
+          !/\.(?:png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i.test(file) || !(await fs.stat(file)).isFile()) {
+        return route.abort('blockedbyclient');
+      }
+      return await route.fulfill({ path: file });
+    } catch {
+      // A missing image should not prevent reviewing the rest of the document.
+      return route.abort('failed');
+    }
+  });
+}
+
+export function renderMarkdown(source, filename) {
   const md = new MarkdownIt({ html: false, linkify: true, typographer: true });
   const defaultFence = md.renderer.rules.fence.bind(md.renderer.rules);
   md.renderer.rules.fence = (tokens, index, options, env, renderer) => {
@@ -69,7 +96,7 @@ export function renderMarkdown(source, filename, directory) {
     }
   });
   const title = escapeHtml(filename);
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><base href="${pathToFileURL(directory + path.sep).href}"><title>${title}</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><base href="${markdownBase}"><title>${title}</title>
   <style>
     :root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN",sans-serif;color:#252935;background:#f1f3f7;font-size:16px;line-height:1.75}
     *{box-sizing:border-box}body{margin:0;padding:48px 32px 80px}.document{max-width:880px;margin:0 auto;padding:48px 64px 72px;background:white;border:1px solid #e2e6ed;border-radius:12px;box-shadow:0 12px 40px #20263810}
@@ -114,8 +141,14 @@ async function main() {
       const docPath = path.resolve(req.path);
       const stat = await fs.stat(docPath);
       if (!stat.isFile() || stat.size > 512 * 1024) throw new Error('Markdown must be a regular file of at most 512 KiB');
-      const html = renderMarkdown(await fs.readFile(docPath, 'utf8'), path.basename(docPath), path.dirname(docPath));
+      await serveMarkdownImages(page, path.dirname(docPath));
+      const html = renderMarkdown(await fs.readFile(docPath, 'utf8'), path.basename(docPath));
       await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.evaluate(async base => {
+        await Promise.all(Array.from(document.images)
+          .filter(image => image.src.startsWith(base))
+          .map(image => image.decode().catch(() => {})));
+      }, markdownBase);
       if (await page.locator('.mermaid').count()) {
         await page.addScriptTag({ path: mermaidScript });
         await page.evaluate(async () => {
@@ -135,7 +168,7 @@ async function main() {
     // collect visible nodes with rect, xpath-ish, text
     const nodes = await page.evaluate(() => {
       function getXPath(el) {
-        if (el.id) return `//*[@id="${el.id}"]`;
+        if (el.id && !el.id.includes('"')) return `//*[@id="${el.id}"]`;
         const parts = [];
         while (el && el.nodeType === Node.ELEMENT_NODE) {
           let ix = 0;
@@ -144,7 +177,8 @@ async function main() {
             if (sibling.nodeType === Node.ELEMENT_NODE && sibling.tagName === el.tagName) ix++;
             sibling = sibling.previousSibling;
           }
-          parts.unshift(el.tagName.toLowerCase() + (ix ? `[${ix+1}]` : ''));
+          // The first sibling needs an index too: /button matches every button.
+          parts.unshift(`${el.tagName.toLowerCase()}[${ix + 1}]`);
           el = el.parentNode;
         }
         return '/' + parts.join('/');
@@ -152,7 +186,11 @@ async function main() {
       const out = [];
       const els = document.querySelectorAll('*');
       const maxNodes = document.querySelector('.document') ? 3000 : 500;
+      const depths = new WeakMap();
       for (const el of els) {
+        // querySelectorAll visits parents first, including non-rendering wrappers.
+        const depth = (depths.get(el.parentElement) ?? -1) + 1;
+        depths.set(el, depth);
         const rect = el.getBoundingClientRect();
         if (rect.width < 1 || rect.height < 1) continue;
         const style = window.getComputedStyle(el);
@@ -163,7 +201,7 @@ async function main() {
           tag: el.tagName.toLowerCase(),
           text,
           rect: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
-          depth: el.closest ? (el.closest('body') ? 1 : 0) : 0, // simple
+          depth,
           attributes: Array.from(el.attributes).reduce((a, at) => { a[at.name] = at.value; return a; }, {})
         });
         if (out.length >= maxNodes) break;

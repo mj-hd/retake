@@ -52,3 +52,17 @@ test('uses the Rust highlight query', () => {
   assert.ok(capturedText(source, map, 'keyword').includes('fn'));
   assert.ok(capturedText(source, map, 'function').includes('greet'));
 });
+
+test('captures named arrow functions including TSX without naming anonymous callbacks', () => {
+  const source = [
+    'export const sum = (a: number, b: number) => a + b;',
+    'const View = () => (',
+    '  <section>{[1].map(n => n)}</section>',
+    ');',
+    'const actions = { save: async () => true };',
+  ].join('\r\n');
+  const map = mapSource('tsx', 'tsx', source);
+  assert.deepEqual(map.symbols.map(s => [s.name, s.kind, s.line, s.end_line]), [
+    ['sum', 'function', 1, 1], ['View', 'function', 2, 4], ['save', 'function', 5, 5],
+  ]);
+});

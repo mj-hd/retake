@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { captureUrl, guardWebNavigation, mermaidScript, renderMarkdown, validateWebUrl } from './index.js';
 
 test('renders Mermaid fences as source-mapped diagram containers', () => {
-  const html = renderMarkdown('# Flow\n\n```mermaid\nflowchart LR\n  A --> B\n```\n', 'flow.md', '.');
+  const html = renderMarkdown('# Flow\n\n```mermaid\nflowchart LR\n  A --> B\n```\n', 'flow.md');
   assert.match(html, /class="mermaid" data-source-line="3"/);
   assert.match(html, /flowchart LR/);
   assert.doesNotMatch(html, /language-mermaid/);
@@ -170,10 +170,38 @@ test('browser renders local HTML with relative CSS, JS, images, and a full-page 
   assert.equal(response.title, 'Local HTML rendered in Chromium');
   assert.ok(response.height >= 1600, 'HTML below the viewport must remain reviewable');
   assert.ok(response.nodes.some(node => node.text.includes('Relative CSS, JavaScript, and image loaded')));
+  const depth = tag => response.nodes.find(node => node.tag === tag).depth;
+  assert.ok(depth('html') < depth('body') && depth('body') < depth('h1'));
   const png = fs.readFileSync(response.png_path);
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.equal(png.readUInt32BE(16), response.width * 2);
   assert.equal(png.readUInt32BE(20), response.height * 2);
+});
+
+test('Markdown loads relative images inside its directory but not escaping symlinks', {
+  skip: process.env.RETAKE_TEST_BROWSER !== '1' ? 'Set RETAKE_TEST_BROWSER=1 to use an already installed Chromium' : false,
+}, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'retake-markdown-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const root = path.join(directory, 'docs');
+  fs.mkdirSync(path.join(root, 'images'), { recursive: true });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="273" height="103"><rect width="273" height="103"/></svg>';
+  fs.writeFileSync(path.join(root, 'images', '図 #1.svg'), svg);
+  fs.writeFileSync(path.join(directory, 'other.svg'), svg);
+  fs.symlinkSync(path.join(directory, 'other.svg'), path.join(root, 'link.svg'));
+  const filename = path.join(root, 'readme.md');
+  fs.writeFileSync(filename, '![local](./images/図%20%231.svg)\n\n![outside](link.svg)\n\n![missing](missing.png)');
+  const requestPath = path.join(directory, 'request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({
+    version: 1, kind: 'markdown', path: filename,
+    viewport: { width: 900, height: 600 }, output_dir: directory,
+  }));
+  execFileSync(process.execPath, [fileURLToPath(new URL('./index.js', import.meta.url)), requestPath], {
+    timeout: 45_000, stdio: 'pipe',
+  });
+  const { nodes } = JSON.parse(fs.readFileSync(path.join(directory, 'response.json'), 'utf8'));
+  assert.deepEqual(nodes.filter(node => node.tag === 'img' && node.rect.width === 273 && node.rect.height === 103)
+    .map(node => node.attributes.alt), ['local']);
 });
 
 test('browser renders Mermaid flowchart and sequence diagrams in Markdown', {

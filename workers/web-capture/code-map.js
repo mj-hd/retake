@@ -86,7 +86,13 @@ function pushId(node, kind) {
       if (match && !imports.some(item => item.module === match[1])) imports.push({ module: match[1].slice(0, 80), line: node.startPosition.row + 1 });
     }
   }
-  if (/^(function_item|function_declaration|method_definition|impl_item|struct_item|enum_item|trait_item|class_declaration|interface_declaration|type_alias_declaration|mod_item)$/.test(type)) {
+  if (type === 'variable_declarator' || type === 'public_field_definition' || type === 'pair') {
+    const value = node.childForFieldName('value');
+    const name = node.childForFieldName(type === 'pair' ? 'key' : 'name');
+    if (name && value?.type === 'arrow_function') {
+      symbols.push({ name: textOf(name), kind: 'function', line: node.startPosition.row + 1, end_line: node.endPosition.row + 1, depth });
+    }
+  } else if (/^(function_item|function_declaration|method_definition|impl_item|struct_item|enum_item|trait_item|class_declaration|interface_declaration|type_alias_declaration|mod_item)$/.test(type)) {
     const name = nameOf(node);
     if (name) symbols.push({ name, kind: type.replace(/_item|_declaration|_definition/g, ''), line: node.startPosition.row + 1, end_line: node.endPosition.row + 1, depth });
   }

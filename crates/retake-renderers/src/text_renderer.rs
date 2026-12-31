@@ -4,15 +4,130 @@ use retake_core::{
     RenderError, Renderer, ResolvedReference, Selection, SnapshotDraft, StoredSnapshot, Target,
     TargetKind,
 };
+use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 
 const CHAR_W: f32 = 8.0;
-const CHAR_H: f32 = 16.0;
+const FONT_HEIGHT: f32 = 14.0;
 const LINE_H: f32 = 18.0;
-const MAX_CHARS_PER_LINE: usize = 120;
-const PADDING: u32 = 8;
-// Keep selections/mappings in logical pixels while rendering a sharp 2x PNG.
+const MAX_WIDTH: f32 = 120.0 * CHAR_W;
+const PADDING: f32 = 8.0;
 const RASTER_SCALE: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct CharRect {
+    #[serde(skip)]
+    ch: char,
+    start: usize,
+    end: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Deserialize)]
+struct TextMap {
+    char_rects: Vec<CharRect>,
+}
+
+// Layout, selection and the no-font fallback all share logical line boxes.
+// Offsets come from the original string, not reconstructed line endings.
+fn layout(content: &str, font: Option<&Font<'_>>) -> (Vec<CharRect>, u32, u32) {
+    let mut context = ScaleContext::new();
+    let mut scaled = font.map(|font| font.scaled(&mut context, FONT_HEIGHT));
+    let mut rects = Vec::new();
+    let (mut x, mut y) = (PADDING, PADDING);
+    let mut right = PADDING;
+    for (start, ch) in content.char_indices() {
+        if ch == '\r' && content.as_bytes().get(start + 1) == Some(&b'\n') {
+            continue;
+        }
+        if ch == '\n' {
+            x = PADDING;
+            y += LINE_H;
+            continue;
+        }
+        let (advance, width) = if ch == '\t' {
+            (CHAR_W * 4.0, CHAR_W * 4.0)
+        } else if let Some(font) = &mut scaled {
+            let advance = font.advance(ch);
+            let width = font.bounds(ch).map_or(advance, |(w, _)| w.max(advance));
+            (advance, width)
+        } else {
+            (CHAR_W, CHAR_W)
+        };
+        if x > PADDING && x + width > PADDING + MAX_WIDTH {
+            y += LINE_H;
+            x = PADDING;
+        }
+        rects.push(CharRect {
+            ch,
+            start,
+            end: start + ch.len_utf8(),
+            x,
+            y,
+            width,
+            height: LINE_H,
+        });
+        right = right.max(x + width);
+        x += advance;
+    }
+    if !content.ends_with('\n') {
+        y += LINE_H;
+    }
+    (
+        rects,
+        (right + PADDING).ceil().max(20.0) as u32,
+        (y + PADDING) as u32,
+    )
+}
+
+fn render(
+    content: &str,
+    font: Option<&Font<'_>>,
+    label: String,
+) -> Result<SnapshotDraft, RenderError> {
+    let (rects, width, height) = layout(content, font);
+    let scale = RASTER_SCALE as f32;
+    let mut img = RgbImage::from_pixel(width * RASTER_SCALE, height * RASTER_SCALE, Rgb([250; 3]));
+    let mut context = ScaleContext::new();
+    let mut raster = font.map(|font| font.scaled(&mut context, FONT_HEIGHT * scale));
+    for rect in &rects {
+        if rect.ch.is_whitespace() {
+            continue;
+        }
+        let x = rect.x * scale;
+        let y = rect.y * scale;
+        if let Some(font) = &mut raster {
+            let baseline = y + (LINE_H - FONT_HEIGHT) * scale / 2.0 + font.ascent;
+            if let Some(mask) = font.rasterize(rect.ch) {
+                mask.draw_at(x, baseline, |px, py, alpha| {
+                    if let Some(pixel) = img.get_pixel_mut_checked(px as u32, py as u32) {
+                        let old = pixel[0] as f32;
+                        *pixel = Rgb([(old * (1.0 - alpha) + 20.0 * alpha) as u8; 3]);
+                    }
+                });
+            }
+        } else {
+            for py in y as u32..(y + rect.height * scale) as u32 {
+                for px in x as u32..(x + rect.width * scale) as u32 {
+                    img.put_pixel(px, py, Rgb([40; 3]));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
+    Ok(SnapshotDraft {
+        width,
+        height,
+        mime_type: "image/png".into(),
+        asset_bytes: out,
+        mapping: serde_json::json!({"version": 1, "renderer": "text", "char_rects": rects}),
+        source_label: label,
+    })
+}
 
 pub struct TextRenderer;
 
@@ -43,217 +158,18 @@ impl Renderer for TextRenderer {
             .as_ref()
             .ok_or_else(|| RenderError::Capture("no path".into()))?;
         let content = std::fs::read_to_string(path)?;
-        let _bytes = content.as_bytes();
-
-        // load a font (try common system paths for DejaVu which supports many chars)
-        let font_data: Vec<u8> = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+        let font_data = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
             .or_else(|_| std::fs::read("/usr/share/fonts/TTF/DejaVuSans.ttf"))
             .or_else(|_| std::fs::read("/usr/share/fonts/truetype/freefont/FreeSans.ttf"))
             .or_else(|_| std::fs::read("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"))
             .unwrap_or_default();
-
-        let mut char_positions: Vec<(usize, usize, f32, f32, f32, f32)> = vec![];
-        let mut img_w = 0u32;
-
-        if !font_data.is_empty() {
-            if let Some(font) = Font::from_bytes(&font_data) {
-                let mut context = ScaleContext::new();
-                let mut scaled = font.scaled(&mut context, 14.0);
-
-                let max_width = MAX_CHARS_PER_LINE as f32 * CHAR_W; // keep similar visual width
-
-                let mut current_y = PADDING as f32;
-                let mut byte_offset = 0usize;
-
-                for line_content in content.lines() {
-                    let mut x = PADDING as f32;
-                    let mut line_start_y = current_y;
-
-                    for ch in line_content.chars() {
-                        let ch_bytes = ch.len_utf8();
-                        let start = byte_offset;
-                        byte_offset += ch_bytes;
-
-                        if ch == '\t' {
-                            let tab_w = CHAR_W * 4.0;
-                            char_positions.push((
-                                start,
-                                byte_offset,
-                                x,
-                                line_start_y,
-                                tab_w,
-                                CHAR_H,
-                            ));
-                            x += tab_w;
-                            continue;
-                        }
-
-                        let advance = scaled.advance(ch);
-                        let (w, h) = if let Some((width, height)) = scaled.bounds(ch) {
-                            (width.max(advance), height.max(CHAR_H))
-                        } else {
-                            (advance, CHAR_H)
-                        };
-
-                        // wrap if needed
-                        if x + advance > PADDING as f32 + max_width && x > PADDING as f32 {
-                            current_y += LINE_H;
-                            x = PADDING as f32;
-                            line_start_y = current_y;
-                        }
-
-                        char_positions.push((start, byte_offset, x, line_start_y, w, h));
-                        x += advance;
-                    }
-                    // newline
-                    byte_offset += 1;
-                    current_y += LINE_H;
-                    img_w = img_w.max((x + PADDING as f32) as u32);
-                }
-
-                let img_h = (current_y + PADDING as f32) as u32;
-
-                let logical_w = img_w.max(20);
-                let logical_h = img_h.max(20);
-                let mut img = RgbImage::new(logical_w * RASTER_SCALE, logical_h * RASTER_SCALE);
-                for p in img.pixels_mut() {
-                    *p = Rgb([250, 250, 250]);
-                }
-
-                // redraw with actual glyphs using the positions we just computed
-                let mut raster_font = font.scaled(&mut context, 14.0 * RASTER_SCALE as f32);
-                let mut pos_idx = 0;
-                for line in content.lines() {
-                    for ch in line.chars() {
-                        if ch == '\t' {
-                            pos_idx += 1;
-                            continue;
-                        }
-                        if let Some(&(_, _, x, y, _, _)) = char_positions.get(pos_idx) {
-                            if let Some(mask) = raster_font.rasterize(ch) {
-                                mask.draw_at(
-                                    x * RASTER_SCALE as f32,
-                                    y * RASTER_SCALE as f32,
-                                    |px, py, alpha| {
-                                        if px >= 0
-                                            && py >= 0
-                                            && (px as u32) < img.width()
-                                            && (py as u32) < img.height()
-                                        {
-                                            let (px, py) = (px as u32, py as u32);
-                                            let old = img.get_pixel(px, py).0[0] as f32;
-                                            let value = (old * (1.0 - alpha) + 20.0 * alpha) as u8;
-                                            img.put_pixel(px, py, Rgb([value; 3]));
-                                        }
-                                    },
-                                );
-                            }
-                        }
-                        pos_idx += 1;
-                    }
-                }
-
-                let mut out = Vec::new();
-                image::DynamicImage::ImageRgb8(img)
-                    .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
-
-                let mapping = serde_json::json!({
-                    "version": 1,
-                    "renderer": "text",
-                    "char_rects": char_positions.iter().map(|(s,e,x,y,w,h)| serde_json::json!({"start":s,"end":e,"x":x,"y":y,"width":w,"height":h})).collect::<Vec<_>>()
-                });
-
-                let label = target.label.clone().unwrap_or_else(|| {
-                    std::path::Path::new(path)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or("text".into())
-                });
-
-                return Ok(SnapshotDraft {
-                    width: logical_w,
-                    height: logical_h,
-                    mime_type: "image/png".to_string(),
-                    asset_bytes: out,
-                    mapping,
-                    source_label: label,
-                });
-            }
-        }
-
-        // fallback (no font): original fixed width logic + boxes
-        let mut char_positions: Vec<(usize, usize, f32, f32, f32, f32)> = vec![];
-        let mut current_y = PADDING as f32;
-        let mut x = PADDING as f32;
-        let mut byte_offset = 0usize;
-
-        for line_content in content.lines() {
-            let mut col = 0usize;
-            for ch in line_content.chars() {
-                if col >= MAX_CHARS_PER_LINE {
-                    current_y += LINE_H;
-                    x = PADDING as f32;
-                    col = 0;
-                }
-                let ch_bytes = ch.len_utf8();
-                let start = byte_offset;
-                byte_offset += ch_bytes;
-                char_positions.push((start, byte_offset, x, current_y, CHAR_W, CHAR_H));
-                x += CHAR_W;
-                col += 1;
-            }
-            byte_offset += 1;
-            current_y += LINE_H;
-            x = PADDING as f32;
-        }
-
-        let img_w = (PADDING as f32 + MAX_CHARS_PER_LINE as f32 * CHAR_W) as u32;
-        let img_h = (current_y + PADDING as f32) as u32;
-        let logical_h = img_h.max(20);
-        let mut img = RgbImage::new(img_w * RASTER_SCALE, logical_h * RASTER_SCALE);
-        for p in img.pixels_mut() {
-            *p = Rgb([250, 250, 250]);
-        }
-
-        for (_s, _e, px, py, pw, ph) in &char_positions {
-            let ix = (*px as u32) * RASTER_SCALE;
-            let iy = (*py as u32) * RASTER_SCALE;
-            let iw = ((*pw as u32).max(1)) * RASTER_SCALE;
-            let ih = ((*ph as u32).max(1)) * RASTER_SCALE;
-            for dy in 0..ih {
-                for dx in 0..iw {
-                    if ix + dx < img.width() && iy + dy < img.height() {
-                        img.put_pixel(ix + dx, iy + dy, Rgb([40, 40, 40]));
-                    }
-                }
-            }
-        }
-
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
-
-        let mapping = serde_json::json!({
-            "version": 1,
-            "renderer": "text",
-            "char_rects": char_positions.iter().map(|(s,e,x,y,w,h)| serde_json::json!({"start":s,"end":e,"x":x,"y":y,"width":w,"height":h})).collect::<Vec<_>>()
-        });
-
         let label = target.label.clone().unwrap_or_else(|| {
             std::path::Path::new(path)
                 .file_name()
-                .map(|s| s.to_string_lossy().to_string())
+                .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or("text".into())
         });
-
-        Ok(SnapshotDraft {
-            width: img_w,
-            height: logical_h,
-            mime_type: "image/png".to_string(),
-            asset_bytes: out,
-            mapping,
-            source_label: label,
-        })
+        render(&content, Font::from_bytes(&font_data).as_ref(), label)
     }
 
     fn resolve(
@@ -261,81 +177,65 @@ impl Renderer for TextRenderer {
         snapshot: &StoredSnapshot,
         selection: &Selection,
     ) -> Result<ResolvedReference, RenderError> {
-        let mapping: serde_json::Value = serde_json::from_str(&snapshot.mapping_json)
+        let TextMap { char_rects: rects } = serde_json::from_str(&snapshot.mapping_json)
             .map_err(|e| RenderError::Resolve(e.to_string()))?;
-        let rects = mapping["char_rects"]
-            .as_array()
-            .ok_or_else(|| RenderError::Resolve("bad map".into()))?;
         let label = &snapshot.source_label;
-
-        match selection {
-            Selection::Point { x, y } => {
-                let mut best = None;
-                let mut bd = f64::MAX;
-                for r in rects {
-                    let cx = r["x"].as_f64().unwrap_or(0.);
-                    let cy = r["y"].as_f64().unwrap_or(0.);
-                    let d = ((cx - *x).powi(2) + (cy - *y).powi(2)).sqrt();
-                    if d < bd {
-                        bd = d;
-                        best = Some(r);
-                    }
-                }
-                let r = best.ok_or(RenderError::InvalidSelection)?;
-                let s = r["start"].as_u64().unwrap_or(0) as usize;
-                let e = r["end"].as_u64().unwrap_or(0) as usize;
-                Ok(ResolvedReference {
-                    description: format!("{}: near byte offsets {}–{}", label, s, e),
-                    anchor: serde_json::json!({"kind":"text_byte","range":[s,e]}),
-                })
-            }
+        let (x, y, w, h) = match *selection {
+            Selection::Point { x, y } => (x, y, 0.0, 0.0),
             Selection::Rect {
                 x,
                 y,
                 width,
                 height,
-            } => {
-                let x2 = x + width;
-                let y2 = y + height;
-                let mut min_s = usize::MAX;
-                let mut max_e = 0;
-                for r in rects {
-                    let cx = r["x"].as_f64().unwrap_or(0.);
-                    let cy = r["y"].as_f64().unwrap_or(0.);
-                    let cw = r["width"].as_f64().unwrap_or(0.);
-                    let ch = r["height"].as_f64().unwrap_or(0.);
-                    if cx + cw >= *x && cx <= x2 && cy + ch >= *y && cy <= y2 {
-                        let s = r["start"].as_u64().unwrap_or(0) as usize;
-                        let e = r["end"].as_u64().unwrap_or(0) as usize;
-                        if s < min_s {
-                            min_s = s;
-                        }
-                        if e > max_e {
-                            max_e = e;
-                        }
-                    }
-                }
-                if min_s == usize::MAX {
-                    return Err(RenderError::InvalidSelection);
-                }
-                Ok(ResolvedReference {
-                    description: format!("{}: byte offset range {}–{}", label, min_s, max_e),
-                    anchor: serde_json::json!({"kind":"text_byte","range":[min_s,max_e]}),
-                })
+            } => (x, y, width, height),
+        };
+        let reference = |start, end, kind| ResolvedReference {
+            description: format!("{label}: {kind} {start}–{end}"),
+            anchor: serde_json::json!({"kind":"text_byte","range":[start,end]}),
+        };
+        if rects.is_empty() {
+            return Ok(reference(0, 0, "blank text at byte offsets"));
+        }
+        if w > 0.0 && h > 0.0 {
+            let mut hits = rects.iter().filter(|r| {
+                f64::from(r.x + r.width) > x
+                    && f64::from(r.x) < x + w
+                    && f64::from(r.y + r.height) > y
+                    && f64::from(r.y) < y + h
+            });
+            if let Some(first) = hits.next() {
+                let last = hits.next_back().unwrap_or(first);
+                return Ok(reference(first.start, last.end, "byte offset range"));
             }
         }
+        // Points and selections in the margin refer to the nearest character box.
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let distance = |r: &CharRect| {
+            let dx = (f64::from(r.x) - cx)
+                .max(cx - f64::from(r.x + r.width))
+                .max(0.0);
+            let dy = (f64::from(r.y) - cy)
+                .max(cy - f64::from(r.y + r.height))
+                .max(0.0);
+            dx * dx + dy * dy
+        };
+        let nearest = rects
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .unwrap();
+        Ok(reference(nearest.start, nearest.end, "near byte offsets"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    #[tokio::test]
-    async fn text_png_is_twice_logical_size() {
+    async fn capture(text: &str) -> SnapshotDraft {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.txt");
-        std::fs::write(&path, "retake test").unwrap();
+        std::fs::write(&path, text).unwrap();
         let target = Target {
             kind: TargetKind::Text,
             path: Some(path.to_string_lossy().into_owned()),
@@ -344,10 +244,79 @@ mod tests {
             viewport: None,
             metadata: None,
         };
-        let draft = TextRenderer::new().capture(&target).await.unwrap();
+        TextRenderer.capture(&target).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn text_png_is_twice_logical_size() {
+        let draft = capture("retake test").await;
         let png = image::load_from_memory(&draft.asset_bytes).unwrap();
         assert_eq!(png.width(), draft.width * RASTER_SCALE);
         assert_eq!(png.height(), draft.height * RASTER_SCALE);
         assert!(!draft.mapping["char_rects"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn visible_pixels_and_selections_agree_on_utf8_ranges_across_crlf() {
+        let draft = capture("甲\r\n😀\r\n東").await;
+        let png = image::load_from_memory(&draft.asset_bytes)
+            .unwrap()
+            .to_luma8();
+        let snapshot = crate::test_snapshot(draft.mapping);
+        for (row, expected) in [(0, [0, 3]), (1, [5, 9]), (2, [11, 14])] {
+            let top = (PADDING + row as f32 * LINE_H) as u32 * RASTER_SCALE;
+            let bottom = top + LINE_H as u32 * RASTER_SCALE;
+            let (_, y, _) = png
+                .enumerate_pixels()
+                .find(|(_, y, pixel)| (top..bottom).contains(y) && pixel[0] < 160)
+                .unwrap();
+            let selection = Selection::Rect {
+                x: 0.0,
+                y: y as f64 / 2.0,
+                width: draft.width as f64,
+                height: 0.5,
+            };
+            let hit = TextRenderer.resolve(&snapshot, &selection).unwrap();
+            assert_eq!(hit.anchor["range"], json!(expected));
+        }
+        let hit = TextRenderer
+            .resolve(&snapshot, &Selection::Point { x: 10.0, y: 54.0 })
+            .unwrap();
+        assert_eq!(hit.anchor["range"], json!([11, 14]));
+    }
+
+    #[tokio::test]
+    async fn wrap_does_not_clip_the_previous_row() {
+        let draft = capture(&"W".repeat(135)).await;
+        assert!(draft.height as f32 >= 2.0 * LINE_H + 2.0 * PADDING);
+        assert!(draft.width > 900);
+        for r in draft.mapping["char_rects"].as_array().unwrap() {
+            assert!(
+                r["x"].as_f64().unwrap() + r["width"].as_f64().unwrap() <= f64::from(draft.width)
+            );
+        }
+        let (rects, width, _) = layout(&"\t".repeat(31), None);
+        assert_eq!(rects.last().unwrap().y, PADDING + LINE_H);
+        assert_eq!(width, (MAX_WIDTH + 2.0 * PADDING) as u32);
+    }
+
+    #[test]
+    fn blank_documents_allow_both_points_and_rectangles() {
+        for text in ["", "\r\n\n"] {
+            let draft = render(text, None, "blank".into()).unwrap();
+            let snapshot = crate::test_snapshot(draft.mapping);
+            for selection in [
+                Selection::Point { x: 5.0, y: 10.0 },
+                Selection::Rect {
+                    x: 5.0,
+                    y: 10.0,
+                    width: 6.0,
+                    height: 7.0,
+                },
+            ] {
+                let hit = TextRenderer.resolve(&snapshot, &selection).unwrap();
+                assert_eq!(hit.anchor["range"], json!([0, 0]));
+            }
+        }
     }
 }

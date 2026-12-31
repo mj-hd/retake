@@ -178,7 +178,10 @@ impl Renderer for WebRenderer {
     ) -> Result<ResolvedReference, RenderError> {
         let mapping: serde_json::Value = serde_json::from_str(&snapshot.mapping_json)
             .map_err(|e| RenderError::Resolve(e.to_string()))?;
-        let nodes = mapping["nodes"].as_array().cloned().unwrap_or_default();
+        let nodes = mapping["nodes"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         let label = &snapshot.source_label;
 
         // find hit candidates
@@ -191,8 +194,9 @@ impl Renderer for WebRenderer {
                 height,
             } => (*x, *y, *width, *height),
         };
-        let mut candidates: Vec<serde_json::Value> = vec![];
-        for n in &nodes {
+        let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
+        let mut candidates = vec![];
+        for n in nodes {
             if let (Some(rx), Some(ry), Some(rw), Some(rh)) = (
                 n["rect"]["x"].as_f64(),
                 n["rect"]["y"].as_f64(),
@@ -205,18 +209,26 @@ impl Renderer for WebRenderer {
                     !(rx + rw < sx || rx > sx + sw || ry + rh < sy || ry > sy + sh)
                 };
                 if intersects {
-                    candidates.push(n.clone());
+                    let centered = cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh;
+                    let depth = n["depth"].as_u64().unwrap_or_default();
+                    candidates.push((centered, depth, rw * rh, n));
                 }
             }
         }
-        candidates.sort_by_key(|c| c["depth"].as_i64().unwrap_or(999));
+        // Prefer the deepest element at the selection center over its wrappers
+        // (e.g. a table row over the entire table, or a button over <html>).
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.total_cmp(&b.2)));
+        let candidates: Vec<_> = candidates.into_iter().map(|(_, _, _, node)| node).collect();
 
         let markdown_line = if mapping["kind"] == "markdown" {
             candidates
                 .iter()
-                .filter_map(|candidate| candidate["attributes"]["data-source-line"].as_str())
-                .filter_map(|line| line.parse::<usize>().ok())
-                .min()
+                .find_map(|candidate| {
+                    candidate["attributes"]["data-source-line"]
+                        .as_str()?
+                        .parse::<usize>()
+                        .ok()
+                })
                 .or_else(|| {
                     // A click on whitespace between blocks still refers to
                     // the closest rendered Markdown block.
@@ -231,20 +243,8 @@ impl Renderer for WebRenderer {
                             let y = node["rect"]["y"].as_f64()?;
                             let w = node["rect"]["width"].as_f64()?;
                             let h = node["rect"]["height"].as_f64()?;
-                            let dx = if sx < x {
-                                x - sx
-                            } else if sx > x + w {
-                                sx - x - w
-                            } else {
-                                0.0
-                            };
-                            let dy = if sy < y {
-                                y - sy
-                            } else if sy > y + h {
-                                sy - y - h
-                            } else {
-                                0.0
-                            };
+                            let dx = (x - cx).max(cx - x - w).max(0.0);
+                            let dy = (y - cy).max(cy - y - h).max(0.0);
                             Some((dx * dx + dy * dy, line))
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -255,21 +255,13 @@ impl Renderer for WebRenderer {
         };
         let desc = if let Some(line) = markdown_line {
             format!("{}: Markdown near line {}", label, line)
-        } else if candidates.is_empty() {
-            format!("{}: viewport area ({:.0},{:.0})", label, sx, sy)
-        } else if candidates.len() == 1 {
-            let c = &candidates[0];
+        } else if let Some(c) = candidates.first() {
             let tag = c["tag"].as_str().unwrap_or("element");
             let text = c["text"].as_str().unwrap_or("");
             let xpath = c["xpath"].as_str().unwrap_or("");
             format!("{}: {} ({}) {}", label, tag, text, xpath)
         } else {
-            let top = &candidates[0];
-            format!(
-                "{}: multiple elements in region (frontmost: {})",
-                label,
-                top["tag"].as_str().unwrap_or("")
-            )
+            format!("{}: viewport area ({:.0},{:.0})", label, sx, sy)
         };
 
         Ok(ResolvedReference {
@@ -282,7 +274,55 @@ impl Renderer for WebRenderer {
 #[cfg(test)]
 mod tests {
     use super::{validate_web_url, WebRenderer};
-    use retake_core::{Renderer, Target, TargetKind};
+    use retake_core::{Renderer, Selection, Target, TargetKind};
+    use serde_json::json;
+
+    #[test]
+    fn markdown_prefers_the_selected_list_item_or_table_row_to_its_parent() {
+        let renderer = WebRenderer::default();
+        for (parent, child) in [("ul", "li"), ("table", "tr")] {
+            let snapshot = crate::test_snapshot(json!({
+                "kind": "markdown", "nodes": [
+                    {"tag":parent, "depth":3, "attributes":{"data-source-line":"3"},
+                     "rect":{"x":0,"y":0,"width":120,"height":100}},
+                    {"tag":child, "depth":4, "attributes":{"data-source-line":"4"},
+                     "rect":{"x":10,"y":10,"width":100,"height":20}},
+                    {"tag":child, "depth":4, "attributes":{"data-source-line":"5"},
+                     "rect":{"x":10,"y":30,"width":100,"height":20}},
+                    {"tag":"span", "depth":5, "rect":{"x":10,"y":30,"width":100,"height":20}}
+                ]
+            }));
+            for selection in [
+                Selection::Point { x: 40.0, y: 40.0 },
+                Selection::Rect {
+                    x: 10.0,
+                    y: 29.0,
+                    width: 60.0,
+                    height: 18.0,
+                },
+            ] {
+                let hit = renderer.resolve(&snapshot, &selection).unwrap();
+                assert!(hit.description.ends_with("Markdown near line 5"));
+            }
+        }
+    }
+
+    #[test]
+    fn web_click_identifies_the_button_inside_html() {
+        let snapshot = crate::test_snapshot(json!({
+            "kind": "html", "nodes": [
+                {"tag":"html", "depth":0, "rect":{"x":0,"y":0,"width":800,"height":600}},
+                {"tag":"main", "depth":2, "rect":{"x":0,"y":0,"width":500,"height":400}},
+                {"tag":"button", "depth":3, "text":"保存", "xpath":"//*[@id=\"save\"]",
+                 "rect":{"x":10,"y":30,"width":100,"height":20}}
+            ]
+        }));
+        let hit = WebRenderer::default()
+            .resolve(&snapshot, &Selection::Point { x: 40.0, y: 40.0 })
+            .unwrap();
+        assert!(hit.description.contains("button (保存) //*[@id=\"save\"]"));
+        assert_eq!(hit.anchor["candidates"][0]["tag"], "button");
+    }
 
     #[test]
     fn accepts_http_and_https_without_ip_restrictions() {

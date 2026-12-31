@@ -26,6 +26,7 @@ impl<'a> Font<'a> {
             height
         };
         ScaledFont {
+            ascent: metrics.scale(ppem).ascent,
             charmap: self.0.charmap(),
             metrics: self.0.glyph_metrics(&[]).scale(ppem),
             scaler: context.builder(self.0).size(ppem).build(),
@@ -34,6 +35,7 @@ impl<'a> Font<'a> {
 }
 
 pub(crate) struct ScaledFont<'a> {
+    pub(crate) ascent: f32,
     charmap: Charmap<'a>,
     metrics: GlyphMetrics<'a>,
     scaler: Scaler<'a>,

@@ -43,6 +43,7 @@ Playwright Chromiumを指定ビューポート（標準は1280×800）で実行�
 ```
 
 - 見出し、リスト、コードブロックなどを含む全文を描画し、スクロールしてコメントできます
+- `![図](./images/chart.svg)` などの相対パスはMarkdownファイルのあるディレクトリを基準に解決します。シンボリックリンク経由も含め、そのディレクトリ配下にないローカル画像は読み込みません
 - Mermaidのコードブロックは図として描画します
 - コメントした位置を、対応するMarkdownソースの行番号へ解決します。余白を選んだ場合は最も近いブロックの行番号を使います
 - 生のソースを確認する場合は`text`を使います
@@ -91,6 +92,7 @@ UTF-8のgit diffやpatch（`.diff`、`.patch`）には`text`を使います。sy
 ```
 
 - 1つの拡大縮小可能な無限キャンバスとして表示します。縮小時はfile frame、依存関係、symbol、call edge、拡大時はsymbol box内の実際のソースを表示します
+- 名前付きのアロー関数も関数として扱います。シンボルを認識できない場合は対象ファイルを行番号付きのソースブロックに分けて表示します（最大8,000行）。読み込んだモジュールは相対パスで同名のファイルを区別します
 - wheelまたはShift+dragで移動し、Ctrl/Cmd+wheelまたはtoolbarの−と＋で拡大縮小します
 - 拡大時のコメントはidentifierと行・列、縮小時はtype、function、dependencyへ解決します
 - Tree-sitterのhighlight queryでtoken種別と単語境界を取得します。現在の対応言語はRust、TypeScript、JavaScriptです
