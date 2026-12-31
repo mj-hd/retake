@@ -85,6 +85,15 @@ jobs:
           npm test
           npm run build
 
+      # Ubuntu 23.10+ blocks the user namespaces Chromium's sandbox needs.
+      - name: Allow the Chromium sandbox
+        if: runner.os == 'Linux'
+        run: |
+          setting=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$setting" >/dev/null 2>&1; then
+            sudo sysctl -w "$setting=0"
+          fi
+
       - name: Build and test capture workers
         working-directory: workers/web-capture
         env:

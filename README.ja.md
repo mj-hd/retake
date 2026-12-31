@@ -52,11 +52,13 @@ curl -fsSL https://raw.githubusercontent.com/mj-hd/retake/main/install.sh | sh
 インストーラーはworkerの依存関係とPlaywright Chromiumもセットアップし、`~/.local/bin/retake`へリンクを作ります。バージョンを指定する場合は、`RETAKE_VERSION`を使います
 
 ```bash
-export RETAKE_VERSION=v0.1.4
+export RETAKE_VERSION=v0.1.5
 curl -fsSL "https://raw.githubusercontent.com/mj-hd/retake/${RETAKE_VERSION}/install.sh" | sh
 ```
 
 `~/.local/bin`が`PATH`に含まれていない場合は追加してください
+
+LinuxではChromiumをサンドボックス付きで起動します。Ubuntu 23.10以降は既定でこれを制限しているため、Web・HTML・Markdownの取り込みが`No usable sandbox`で失敗したり、レビュー画面が自動で開かなかったりすることがあります。許可する方法は[Chromiumの案内](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)を参照してください
 
 <details>
 <summary>ソースからビルドする場合</summary>
@@ -155,7 +157,7 @@ CLI用アーカイブ、DMG、MCPB、ClaudeプラグインZIPとカタログの�
 GitHub CLIで認証し、確認済みのリリースタグと40桁のコミットSHAを指定します
 
 ```bash
-export RETAKE_VERSION=v0.1.4
+export RETAKE_VERSION=v0.1.5
 RETAKE_COMMIT='<40-character-commit-sha>'
 RETAKE_ARTIFACT="Retake_${RETAKE_VERSION#v}_macos-aarch64.dmg"
 # CLI版の場合: RETAKE_ARTIFACT=retake-macos-aarch64.tar.gz

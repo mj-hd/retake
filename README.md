@@ -52,11 +52,13 @@ curl -fsSL https://raw.githubusercontent.com/mj-hd/retake/main/install.sh | sh
 It also installs the worker dependencies and Playwright Chromium, then links the executable at `~/.local/bin/retake`. Use `RETAKE_VERSION` to install a specific version
 
 ```bash
-export RETAKE_VERSION=v0.1.4
+export RETAKE_VERSION=v0.1.5
 curl -fsSL "https://raw.githubusercontent.com/mj-hd/retake/${RETAKE_VERSION}/install.sh" | sh
 ```
 
 Add `~/.local/bin` to `PATH` if it is not already included
+
+On Linux, retake runs Chromium with its sandbox enabled. Ubuntu 23.10 and later restrict it by default, so web, HTML, and Markdown captures can fail with `No usable sandbox`, and the review window may not open automatically. See [Chromium's guide](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) to allow it
 
 <details>
 <summary>Build from source instead</summary>
@@ -155,7 +157,7 @@ Use [GitHub Artifact Attestations](https://docs.github.com/en/actions/security-f
 Authenticate with the GitHub CLI and specify the verified release tag and its full 40-character commit SHA
 
 ```bash
-export RETAKE_VERSION=v0.1.4
+export RETAKE_VERSION=v0.1.5
 RETAKE_COMMIT='<40-character-commit-sha>'
 RETAKE_ARTIFACT="Retake_${RETAKE_VERSION#v}_macos-aarch64.dmg"
 # For the CLI: RETAKE_ARTIFACT=retake-macos-aarch64.tar.gz
