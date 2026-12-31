@@ -3,7 +3,9 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { captureUrl, guardWebNavigation, mermaidScript, renderMarkdown, validateWebUrl } from './index.js';
 
@@ -91,6 +93,46 @@ test('worker rejects a file URL in web before launching a browser or writing out
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /HTTP\(S\).*use html/);
   assert.equal(fs.existsSync(output), false);
+});
+
+test('web capture and the fallback review window launch without disabling the Chromium sandbox', {
+  skip: process.env.RETAKE_TEST_BROWSER !== '1' ? 'Set RETAKE_TEST_BROWSER=1 to use an already installed Chromium' : false,
+}, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'retake-browser-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const server = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html');
+    res.end('<title>Sandbox test</title><h1>Rendered</h1>');
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/review/abc`;
+  const requestPath = path.join(directory, 'request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({
+    version: 1, kind: 'web', url, viewport: { width: 800, height: 600 }, output_dir: directory,
+  }));
+
+  async function run(script, args, input) {
+    const worker = promisify(execFile)(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], {
+      timeout: 45_000,
+      env: { ...process.env, RETAKE_BROWSER_HEADLESS: '1', DEBUG: 'pw:browser' },
+    });
+    worker.child.stdin.end(input);
+    const { stdout, stderr } = await worker;
+    // Check Playwright's actual launch command, including its default arguments.
+    const launch = stderr.split('\n').find(line => line.includes('<launching>'));
+    assert.ok(launch, stderr);
+    assert.doesNotMatch(launch, /--no-sandbox/);
+    return stdout;
+  }
+
+  await run('./index.js', [requestPath]);
+  const response = JSON.parse(fs.readFileSync(path.join(directory, 'response.json'), 'utf8'));
+  assert.equal(response.title, 'Sandbox test');
+  assert.equal(response.final_url, url);
+  assert.ok(fs.statSync(response.png_path).size > 0);
+  const output = await run('./review-window.js', [], `${JSON.stringify({ url })}\nclose\n`);
+  assert.equal(output.trim(), 'ready');
 });
 
 test('browser renders local HTML with relative CSS, JS, images, and a full-page review PNG', {

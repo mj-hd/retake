@@ -240,10 +240,12 @@ export RETAKE_DESKTOP_BIN="$RETAKE_ROOT/ui/src-tauri/target/release/bundle/macos
 cargo fmt -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd ui && npm run build
+cd ui && npm test && npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cd ../workers/web-capture && npm test
+cd ../workers/web-capture
+npx playwright install chromium-headless-shell
+RETAKE_TEST_BROWSER=1 npm test
 ```
 
 ### リリース

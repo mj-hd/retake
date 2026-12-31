@@ -82,12 +82,16 @@ jobs:
         working-directory: ui
         run: |
           npm ci
+          npm test
           npm run build
 
       - name: Build and test capture workers
         working-directory: workers/web-capture
+        env:
+          RETAKE_TEST_BROWSER: "1"
         run: |
           npm ci --ignore-scripts --legacy-peer-deps
+          npx playwright install --with-deps chromium-headless-shell
           npm test
 
       - name: Build server

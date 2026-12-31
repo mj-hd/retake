@@ -30,6 +30,7 @@ async function main() {
         }
         browser = await chromium.launch({
           headless: process.env.RETAKE_BROWSER_HEADLESS === '1',
+          chromiumSandbox: true,
           ...(process.env.RETAKE_CHROMIUM_BIN ? { executablePath: process.env.RETAKE_CHROMIUM_BIN } : {}),
         });
         // browser.close() also emits "disconnected". Exiting from that event

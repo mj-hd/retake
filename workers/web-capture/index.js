@@ -99,6 +99,7 @@ async function main() {
 
   const browser = await chromium.launch({
     headless: true,
+    chromiumSandbox: true,
     ...(process.env.RETAKE_CHROMIUM_BIN ? { executablePath: process.env.RETAKE_CHROMIUM_BIN } : {}),
   });
   const context = await browser.newContext({
