@@ -157,8 +157,11 @@ export default function App() {
           const revisionComplete = isLatestRevisionComplete(data);
           const hasNewRevision = !firstLoad && latest > previousLatest && revisionComplete;
           if (hasNewRevision) beginViewTransition();
+          // Move on only when a frame or capture first appears, so that history
+          // opened while waiting is not pulled back by every poll.
+          const arrived = hasNewRevision || latest > (review?.revisions?.[review.revisions.length - 1]?.number ?? 1);
           setSelectedRevision((current) => {
-            if (firstLoad || current >= latest || current === previousLatest) return latest;
+            if (firstLoad || current >= latest || (arrived && current === previousLatest)) return latest;
             return current;
           });
           if (hasNewRevision) {

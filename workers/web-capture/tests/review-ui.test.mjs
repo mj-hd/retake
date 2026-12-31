@@ -114,10 +114,14 @@ test('最新版 and long centered progress each stay on one line during resize',
         el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right;
     });
     assert.ok(fits, `badge wraps or overflows at width ${width}`);
-    const status = await page.locator('.capture-status').boundingBox();
-    const grid = await page.locator('.canvas-grid').boundingBox();
-    assert.ok(status.height < 40 && status.x >= grid.x && status.x + status.width <= grid.x + grid.width,
-      `status overflows at width ${width}`);
+    // Measure both in one frame; the sidebar animates the grid width after a resize.
+    const status = await page.locator('.capture-status').evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const grid = el.closest('.canvas-grid').getBoundingClientRect();
+      return { height: box.height, left: box.left - grid.left, right: grid.right - box.right };
+    });
+    assert.ok(status.height < 40 && status.left >= 0 && status.right >= 0,
+      `status overflows at width ${width}: ${JSON.stringify(status)}`);
   }
 });
 
@@ -302,14 +306,15 @@ test('owned windows count down only after finish, then close exactly once', asyn
   await page.locator('.revision-badge').waitFor();
   await page.clock.fastForward(30_000);
   assert.deepEqual(requests, []);
+  // Let the next poll arrive on its own: a poll already in flight may start the
+  // countdown, and the clock keeps running, so allow slow machines some seconds.
   state.status = 'finished';
-  await page.clock.fastForward(3000);
-  await page.getByText('Closes in 10 seconds').waitFor();
-  await page.clock.fastForward(9000);
-  await page.getByText('Closes in 1 second').waitFor();
+  await page.getByText(/^Closes in (10|9|8) seconds$/).waitFor();
+  await page.clock.fastForward(6000);
+  await page.getByText(/^Closes in ([1-4]) seconds?$/).waitFor();
   assert.deepEqual(requests, []);
   const closing = page.waitForResponse('**/close?token=sample');
-  await page.clock.fastForward(1100);
+  await page.clock.fastForward(4000);
   await closing;
   await page.clock.fastForward(15_000);
   assert.deepEqual(requests, ['POST']);
@@ -323,6 +328,31 @@ test('revisiting feedback permanently stops the countdown', async t => {
   await page.clock.fastForward(15_000);
   await page.getByRole('heading', {name:'Review complete'}).waitFor();
   assert.equal(await page.getByRole('timer').count(), 0);
+});
+
+test('polling keeps the revision opened from history until a new capture lands', async t => {
+  const [one, two] = [[snapshot('one', 400)], [snapshot('two', 400)]];
+  const state = {status:'submitted', revisions:awaiting(one)};
+  const page = await openReview(t, [one, two], {state, clock:true});
+  const frame = page.locator('.capture-status');
+  const poll = async () => {
+    const polled = page.waitForResponse('**/api/reviews/test');
+    await page.clock.fastForward(2600);
+    await (await polled).finished();
+    await page.waitForTimeout(50);
+  };
+  await frame.waitFor();
+  await page.getByRole('tab', {name:/Change history/}).click();
+  await page.locator('.history-row').last().click();
+  for (const status of ['submitted', 'updating', 'updating']) {
+    state.status = status;
+    await poll();
+    assert.equal(await frame.count(), 0, `pulled back to the loading frame while ${status}`);
+  }
+  state.status = 'pending';
+  state.revisions = [awaiting(one)[0], {number:2, created_at:'2026-01-02T00:00:00Z', snapshots:two, message:'Done'}];
+  await poll();
+  await page.locator('.revision-message').getByText('Done').waitFor();
 });
 
 test('the change summary arrives with its revision, stays with it and fits narrow headers', async t => {
